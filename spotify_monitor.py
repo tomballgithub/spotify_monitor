@@ -97,25 +97,50 @@ VERSION = "3.6"
 # 2025/12/27: New spotify API scheme required
 # 2025/12/27: New playlist image method required due to spotify API change for spotify-owned editorial playlists
 # 2025/12/28: Updated to latest code base
-# 2025/01/18: Added missing (custom) to END notifications of playlists
-# 2025/01/18: Removed Twilio and send_sms support. Current mechanism is NTFY
-# 2025/01/18: Fixed JMK_MODE emails not being sent for stream except START/initial song. Broke after updating code base on 12/25/25
-# 2025/02/19: Fixed duplicate emails introduced with catching up to latest code base
-# 2025/02/19: Fixed duplicate listened_songs += 1 introduced with catching up to latest code base
-# 2025/02/22: Fixed exception crash if error (but not 404) occurs during fetching playlist image URL
-# 2025/02/27: Fixed exception crash if error (but not 404) occurs during spotify_get_playlist_owner
-# 2025/02/28: Fixed missing 'discovery zone cleared' messages
-# 2025/03/14: Check DEBUG_JMK within print_debug, eliminating all those IF statements. Rename JMK_DEBUG to DEBUG_JMK
-# 2025/03/14: Rename 'texts' to 'notify'
-# 2025/04/19: Fixed errant blank line
-# 2025/07/12: Added code to update google sheet directly (via Claude)
-# 2025/07/13: Removed configcat
-# 2025/07/13: Added printing of JMK added items in configuration items at startup`
-# 2025/07/15: '*** Start notification' message via NTFY is now before the 00 minute notification
-# 2025/08/23: Added Privacy substitutions
-# 2025/08/23: Switched to embedded NTFY webhooks instead of my own scheme
-# 2025/08/24: Removed duplicate NTFY updates (active) and added 'time since active' to 'started streaming' alerts.
-# 2025/08/24: New code base. Refactored logging helpers
+# 2026/01/18: Added missing (custom) to END notifications of playlists
+# 2026/01/18: Removed Twilio and send_sms support. Current mechanism is NTFY
+# 2026/01/18: Fixed JMK_MODE emails not being sent for stream except START/initial song. Broke after updating code base on 12/25/25
+# 2026/02/19: Fixed duplicate emails introduced with catching up to latest code base
+# 2026/02/19: Fixed duplicate listened_songs += 1 introduced with catching up to latest code base
+# 2026/02/22: Fixed exception crash if error (but not 404) occurs during fetching playlist image URL
+# 2026/02/27: Fixed exception crash if error (but not 404) occurs during spotify_get_playlist_owner
+# 2026/02/28: Fixed missing 'discovery zone cleared' messages
+# 2026/03/14: Check DEBUG_JMK within print_debug, eliminating all those IF statements. Rename JMK_DEBUG to DEBUG_JMK
+# 2026/03/14: Rename 'texts' to 'notify'
+# 2026/04/19: Fixed errant blank line
+# 2026/07/12: Added code to update google sheet directly (via Claude)
+# 2026/07/13: Removed configcat
+# 2026/07/13: Added printing of JMK added items in configuration items at startup`
+# 2026/07/15: '*** Start notification' message via NTFY is now before the 00 minute notification
+# 2026/08/23: Added Privacy substitutions
+# 2026/08/23: Switched to embedded NTFY webhooks instead of my own scheme
+# 2026/08/24: Removed duplicate NTFY updates (active) and added 'time since active' to 'started streaming' alerts.
+# 2026/08/24: New code base. Refactored logging helpers
+# 2026/08/29: Fixed RUFF errors, including removing old code. Test cleanup
+# 2026/09/19: Added webhook URL to the startup summary
+# 2026/09/19: Fixed message sanitizing & privacy
+# 2026/09/19: Fixed errors from integrating the latest upstream MAIN
+# 2026/09/19: Fixed CI fallout from the upstream merge (missing import, duplicate/misordered settings, #jmk setting-by-name) (via Claude)
+# 2026/09/20: Refactored monitored-playlist detection: 4 duplicated detection blocks replaced by one PlaylistTracker state machine (via Claude)
+# 2026/09/20: Fixed two refactor regressions found with the end-to-end test harness (wrong playlist name in Detected text) (via Claude)
+# 2026/09/23: PlaylistTracker fixes: boot-time double count, missed Detected via exception branch, delayed/duplicate Cleared (via Claude)
+# 2026/09/23: Sheets startup re-auth check catches tokens about to expire; Cleared/Detected print in order around session banners (via Claude)
+# 2026/09/23: Code cleanup after manual review
+# 2026/09/24: Sheets re-auth messaging tells a silent reauth apart from one needing a person, with a clickable link (via Claude)
+# 2026/09/24: Colored playlist names in startup summaries, cut a 35s+ startup pause, fixed two color-detection bugs (via Claude)
+# 2026/09/24: Fixed slow Sheets writes: inserting at row 2 shifted 40K+ rows every write; diagnostics now log-only (via Claude)
+# 2026/09/25: Playlist name is colored even when SPOTIFY_SUFFIX trails after the bracket (via Claude)
+# 2026/09/26: Added COMPACT_VIEW (first ALT_VIEW): colorized one-line-per-song view framed by Start/End banners (via Claude)
+# 2026/09/26: COMPACT_VIEW: everything on screen is logged, fixed duplicate comeback alerts, [NN] counted from the Start banner (via Claude)
+# 2026/09/27: Finished the upstream/dev merge: compact view on upstream's helpers, JMK ntfys gated on JMK_MODE (via Claude)
+# 2026/09/27: Cleared "Song Count" reports songs actually played (count_played), not the detection counter (via Claude)
+# 2026/10/03: Hide LIVENESS_CHECK_INTERVAL messages in compact mode
+# 2026/10/03: Increased webhook retries & timeout
+# 2026/11/07: Comeback on a song not in the previous session's playlist clears that playlist at once (no '*', no false Detected) (via Claude)
+# 2026/11/07: Comeback Cleared line prints after the Start banner and before [00]; its Cleared ntfy follows the START ntfy (via Claude)
+# 2026/11/07: Playlist lookups pass market=US so relinked tracks match (fixes false "NOT FOUND in playlist" errors) (via Claude)
+# 2026/11/07: Removed the duplicate compact-view startup block (Start banner and first song printed twice) (via Claude)
+# 2026/11/07: Comeback Detected alerts no longer show the playlist's icon twice (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -15530,12 +15555,10 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                 sp_playlist_url = tracker.current.get('url', '')
                                 playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
                                 playlist_m_body_html = f"<br>Playlist: <a href=\"{escape_html_attr(sp_playlist_url)}\">{escape(sp_playlist)}</a>"
-                                save_track = sp_track
-                                sp_track = sp_track + tracker.current.get('icon', '')
+                                # sp_track already carries the playlist's icon by now (LOOP C added it), so it's
+                                # passed as is - adding it again here showed it twice in the Detected alerts
                                 tracker.body_text, tracker.body_html, tracker.message, tracker.screen_message = monitored_playlist_detected(
                                     tracker.current, songstring(), time_diff_str(), True, sp_track, sp_artist, sp_album)
-                                # restore to avoid adding 'icon' twice (in code processing all tracks)
-                                sp_track = save_track
 
                             print_compact_view_song()
                             if JMK_MODE:

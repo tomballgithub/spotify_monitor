@@ -362,6 +362,9 @@ def test_state_survives_going_idle_then_active_with_on_list_song(monkeypatch):
     # not a regression.
     assert_events_exactly(session, detected_at=(6, 0), cleared_at=())
     assert_start_notification_precedes_final_detected(session)
+    # Both Detected alerts - the comeback's included - show the playlist's icon once, not twice
+    detected = session.notifications_of_type("detected")
+    assert len(detected) == 2 and all("<3<3" not in message and "<3 - " in message for message in detected), detected
     records = {r["offset"]: r for r in session.song_records()}
     # time_diff_str() counts from the new session's own start after resuming, so the post-gap
     # songs land at 0 and 3 rather than 10 and 13.
