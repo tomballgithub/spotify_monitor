@@ -23,11 +23,12 @@ def configured_alert_channels(monkeypatch):
         monkeypatch.setattr(monitor, name, value)
 
 
-# Runs one CLI command without raising for a nonzero status
+# Runs one CLI command without raising for a nonzero status. input="" (not stdin=subprocess.DEVNULL): on Windows NUL reads as a terminal,
+# so --authorize-scrobble-health got past its interactive guard and opened a real Spotify login page
 def run_cli(*arguments):
     environment = os.environ.copy()
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    return subprocess.run([sys.executable, str(CLI_PATH), *arguments], cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=environment, timeout=30, check=False)
+    return subprocess.run([sys.executable, str(CLI_PATH), *arguments], cwd=PROJECT_ROOT, input="", capture_output=True, text=True, env=environment, timeout=30, check=False)
 
 
 # Installs deterministic focused-wizard inputs for one project-local destination pair

@@ -141,6 +141,7 @@ VERSION = "3.6"
 # 2026/11/07: Playlist lookups pass market=US so relinked tracks match (fixes false "NOT FOUND in playlist" errors) (via Claude)
 # 2026/11/07: Removed the duplicate compact-view startup block (Start banner and first song printed twice) (via Claude)
 # 2026/11/07: Comeback Detected alerts no longer show the playlist's icon twice (via Claude)
+# 2026/11/07: Documented that a playlist's Cleared Song Count includes only songs on the playlist; "*" songs aren't counted (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -878,6 +879,10 @@ SPOTIFY_SUFFIX = ""
 #   refresh   (optional) Seconds between reloading 'filename' from disk to pick up track-list
 #             changes; 0 disables reloading after the initial load. Default: LOAD_TRACKS_FREQUENCY.
 #
+# Song Count: the "Playlist 'X' Cleared, Song Count: N" message counts only the songs played that are
+# on this playlist's track list. An off-list song the playlist tolerated (see 'qty_end') still shows
+# the playlist name, marked with ICON_SONG_MISSING_FROM_PLAYLIST ("*" by default), but is NOT counted.
+#
 # example:
 # ADD_PLAYLISTS_TO_MONITOR = [
 #   {'name': "Discovery Zone", 'filename': "_config_and_logs/dz_songs.txt", 'qty_start': 3, 'qty_end': 2,
@@ -891,6 +896,8 @@ ADD_PLAYLISTS_TO_MONITOR = []
 LOAD_TRACKS_FREQUENCY = 0            # default 'refresh' for a monitored playlist entry that omits it
 OVERRIDE_PLAYLIST_AT_START = False   # default 'override' for a monitored playlist entry that omits it
 NOTIFY_PLAYLIST_DETECTED   = False   # default 'notify' for a monitored playlist entry that omits it
+# Marks a song shown with a playlist's name that isn't on that playlist's track list. Marked songs
+# are left out of the playlist's Cleared "Song Count"
 ICON_SONG_MISSING_FROM_PLAYLIST = "*"
 #ICON_SONG_MISSING_FROM_PLAYLIST = "\\u23fa" # white circle
 #ICON_SONG_MISSING_FROM_PLAYLIST = "\\u26a0" # warning symbol
@@ -14238,7 +14245,9 @@ def notify_playlist_cleared(notify_playlist, songstr, timediff, track, artist, a
     name, count_played = notify_playlist['name'], notify_playlist['count_played']
     should_notify = notify_playlist.get('notify', NOTIFY_PLAYLIST_DETECTED)
     # count_played, not count_start: count_start is the detection counter, which an 'override' or a
-    # playlist Spotify itself reports by name jump-starts to qty_start, so after one song it could read 3
+    # playlist Spotify itself reports by name jump-starts to qty_start, so after one song it could read 3.
+    # count_played counts only songs on the playlist's track list - an off-list song it tolerated (shown
+    # with ICON_SONG_MISSING_FROM_PLAYLIST, "*") is deliberately left out, so the "*" lines don't add up
     playlist_message = f"*** Playlist '{name}' Cleared: {songstr} - Song Count: {count_played}"
     playlist_screen_message = f"{timestring()}: {ERR_CODE}, [{timediff}] *** Playlist '{name}' Cleared, Song Count: {count_played}"
 
