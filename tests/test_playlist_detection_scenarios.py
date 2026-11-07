@@ -27,6 +27,31 @@ def make_playlist(name="Test Playlist", qty_start=3, qty_end=2, icon="<3", notif
     }
 
 
+# Regression: real production bug - songs played from a playlist were logged "NOT FOUND in playlist".
+# Without a market Spotify returns playlist entries with their IDs as originally stored, which differ
+# from the relinked ID a friend's feed reports for any track since re-released (seen on 11/05 with a
+# Dvorak and a Mozart track). Asking for a market makes Spotify return the relinked IDs
+def test_playlist_lookup_asks_spotify_for_a_market(monkeypatch):
+    requested = []
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"total": 0, "items": []}
+
+    monkeypatch.setattr(monitor, "TOKEN_SOURCE", "")
+    monkeypatch.setattr(monitor, "PLAYLIST_SEARCH_MARKET", "US")
+    monkeypatch.setattr(monitor.SESSION, "get", lambda url, **kwargs: requested.append(url) or Response())
+
+    monitor.spotify_get_playlist_items("token", "spotify:playlist:5CI9u4ixUsWuYCiyHnk5Zg", "total,items(track(id))", 100, 0)
+
+    assert len(requested) == 1 and requested[0].endswith("&market=US"), requested
+
+
 def assert_tagged_exactly(session, expected_offsets):
     """Every song at one of expected_offsets shows the playlist tag; every other song doesn't."""
     records = session.song_records()
@@ -350,37 +375,49 @@ def test_state_survives_going_idle_then_active_with_on_list_song(monkeypatch):
     assert session.notifications_of_type("cleared") == [], "must not have cleared just from going idle"
 
 
-def test_state_survives_going_idle_then_shuffle_then_clear(monkeypatch):
+# Regression: real production bug - a session ended while a playlist was still detected, and the
+# friend came back on a song that isn't on it. The playlist's miss tolerance used to carry it into the
+# new session: that first song showed as a "*" shuffle exception, the comeback re-announced
+# "Detected", and only the next song cleared it. A new session now keeps the previous session's
+# playlist only if its first song is on it - otherwise it's cleared at once, after the new session's
+# "Start notification sent" banner and before its first song line
+# search_playlist_result=True: the comeback song is confirmed to be in the playlist Spotify reports (seen
+# 11/07 - a friend's own playlist); False: it isn't confirmed there either (seen 11/05). Both must clear
+@pytest.mark.parametrize("confirmed_elsewhere", [False, True])
+def test_resuming_on_an_off_list_song_clears_the_previous_sessions_playlist_at_once(monkeypatch, confirmed_elsewhere):
     base = int(real_time.time())
     seq = [
         (song("SONGA", 0, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base),
         (song("SONGB", 180, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 180),
         (song("SONGA", 360, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 360),  # 3/3 -> Detected
         (song("SONGA", 360, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 450),  # idle detected here
-        # resumes with an OFF-list song: tolerated (qty_end=2), shows tag + icon
+        # resumes with an OFF-list song: a new session, so the old playlist clears right here
         (song("OFFLIST1", 600, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 610),
-        # a second off-list song clears it
         (song("OFFLIST2", 780, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 790),
     ]
-    session = PlaylistSession(monkeypatch, make_playlist(), seq, iterations=20, inactivity_check_seconds=60)
+    session = PlaylistSession(monkeypatch, make_playlist(), seq, iterations=20, inactivity_check_seconds=60, search_playlist_result=confirmed_elsewhere)
     records = {r["offset"]: r for r in session.song_records()}
 
     assert "got INACTIVE" in session.log_output, "the idle gap must actually trigger the inactivity check"
     assert "got ACTIVE after being offline" in session.log_output, "resuming must actually trigger the offline-resume check"
 
-    # A fresh session boot re-announces Detected for a playlist that already met the threshold
-    # before the gap (see the sibling idle test above for why offset 0 here is expected, not a
-    # regression); time_diff_str() then counts from this new session's own start, so the tolerated
-    # shuffle song and the clearing song land at 0 and 3 rather than 10 and 13.
-    assert_events_exactly(session, detected_at=(6, 0), cleared_at=(3,))
-    assert_start_notification_precedes_final_detected(session)
-    assert records[0]["playlist"] == session.playlist_name and records[0]["icon_add"] is True, (
-        "the off-list song right after resuming from idle should still be a tolerated shuffle exception"
+    # Cleared at the new session's offset 0, with no re-announced Detected for it
+    assert_events_exactly(session, detected_at=(6,), cleared_at=(0,))
+    assert records[0]["playlist"] != session.playlist_name and records[0]["icon_add"] is False, (
+        "the off-list song that opens the new session must not carry the old playlist's tag or shuffle icon"
     )
-    # once cleared, our tag must not show - Spotify's own "Today's Top Hits" context (unrelated
-    # to the monitored playlist) is what's reported instead, which is correct, not our tag leaking
-    assert records[3]["playlist"] != session.playlist_name, "once cleared, our tag must not show"
-    assert records[3]["icon_add"] is False, "once cleared, the shuffle icon must not show either"
+    assert records[3]["playlist"] != session.playlist_name and records[3]["icon_add"] is False
+
+    lines = session.output.splitlines()
+    start = max(i for i, line in enumerate(lines) if "Start notification sent" in line)
+    cleared = next(i for i, line in enumerate(lines) if "' Cleared" in line)
+    first_song = next(i for i, line in enumerate(lines) if "] OFFLIST1 - " in line)
+    assert start < cleared < first_song, lines[start:first_song + 1]
+
+    # The Cleared ntfy follows the new session's START ntfy too, like its screen line, and goes out once
+    kinds = [kind for kind, _ in session.notifications]
+    last_start = max(i for i, (kind, message) in enumerate(session.notifications) if kind == "active" and message.startswith("START:"))
+    assert kinds.count("cleared") == 1 and kinds.index("cleared") > last_start, session.notifications
 
 
 # --- Scenario 4b: friend disappears from the friends list mid-session and later reappears -

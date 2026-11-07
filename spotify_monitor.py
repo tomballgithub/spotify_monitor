@@ -1182,6 +1182,11 @@ JMK_MODE = False
 ALT_COOKIE = False
 DISCOVERY_ZONE_FOUND_COUNT = 3
 DISCOVERY_ZONE_EXCEPTIONS_ALLOWED = 1
+# Country the "is this song in the reported playlist" lookup asks Spotify for. With a market,
+# Spotify returns each playlist entry relinked to the version playable there - the same track ID a
+# friend's feed reports. Without one it returns the IDs as originally stored, which differ for any
+# track Spotify has since re-released, so such songs were wrongly logged as NOT FOUND
+PLAYLIST_SEARCH_MARKET = "US"
 UPDATE_SPREADSHEET = False
 SPREADSHEET_ID = ""
 GOOGLE_OAUTH_CLIENT_FILE = ""
@@ -5182,7 +5187,7 @@ def spotify_get_playlist_items(access_token, playlist_uri, fields, limit, offset
     print_debug(f"oauth_app: {oauth_app}")
 
     playlist_id = playlist_uri.split(':', 2)[2]
-    url = f"https://api.spotify.com/v1/playlists/{playlist_id}/tracks?fields={fields}&limit={limit}&offset={offset}"
+    url = f"https://api.spotify.com/v1/playlists/{playlist_id}/tracks?fields={fields}&limit={limit}&offset={offset}&market={PLAYLIST_SEARCH_MARKET}"
     headers = {"Authorization": f"Bearer {access_token}", "User-Agent": USER_AGENT}
     if TOKEN_SOURCE == "cookie" and not oauth_app:
         headers["Client-Id"] = SP_CACHED_CLIENT_ID
@@ -5379,7 +5384,19 @@ class PlaylistTracker:
         # Set by _emit_screen_message() when advance() is called with defer_screen_message=True -
         # see that method's docstring.
         self.pending_screen_message = ""
+        # The Cleared alerts (Sheets row, email, ntfy) that go with a held pending_screen_message -
+        # see _send_or_hold_alerts()
+        self.pending_alerts = []
         self._on_reset = on_reset or (lambda: None)
+
+    def _send_or_hold_alerts(self, send_alerts, compact_view, defer_screen_message):
+        """Sends a Cleared message's alerts now, or - whenever its screen line is held (see
+        _emit_screen_message) - holds them alongside it, so the caller sends both after the new
+        session's START ntfy rather than before it."""
+        if compact_view and defer_screen_message:
+            self.pending_alerts.append(send_alerts)
+        else:
+            send_alerts()
 
     def _emit_screen_message(self, compact_view, defer_screen_message):
         """Shows self.screen_message right away - a later reset_counts() call within this same
@@ -5423,7 +5440,7 @@ class PlaylistTracker:
 
     def advance(self, song_key, reported_name, has_track, *, notify, active_user_ok, apply_override,
                 compact_view, on_detected, songstr, timediff, sp_track, sp_artist, sp_album,
-                defer_screen_message=False):
+                defer_screen_message=False, new_session=False):
         """Resolve one observed song against monitored playlists and update counts/messages.
 
         This is the whole algorithm: match the song (by Spotify's own reported playlist name, by
@@ -5447,6 +5464,10 @@ class PlaylistTracker:
             moment it's built - reset_counts() clears self.screen_message again right after every
             "cleared" call in this method, so without printing it eagerly it would never reach the
             screen.
+        new_session: this song opens a new session (the friend just came back from being offline). A
+            playlist still tracked from the previous session survives only if this song is on it -
+            otherwise it is cleared right away, rather than spending its miss tolerance on a song
+            from a new session, which would carry it (and a re-announced "Detected") into that session.
         defer_screen_message: instead of printing eagerly (when compact_view is set), stash a "cleared"
             message in self.pending_screen_message for the caller to show itself (has no effect on
             "detected" messages, which are never deferred - see the exception-branch "detected" site
@@ -5486,7 +5507,7 @@ class PlaylistTracker:
         # that's either the start of a real switch, or - if the old one hasn't used up its miss
         # tolerance yet - just an exception to keep counting against the old one.
         if self.current and self.previous and (self.current.get('name', 'A') != self.previous.get('name', 'B')):
-            if self.previous['count_end'] >= self.previous['qty_end']:
+            if self.previous['count_end'] >= self.previous['qty_end'] or new_session:
                 switching = True
                 print_debug(f"SPECIAL CASE: SONG IN ANOTHER MONITORED PLAYLIST, AT EXCEPTION LIMIT FOR CURRENT - old: {self.previous.get('name', 'A')} new: {self.current.get('name', 'A')}")
                 # This checks count_start >= qty_start rather than already_active: self.previous is
@@ -5494,8 +5515,9 @@ class PlaylistTracker:
                 # drop the announcement forever, and notify_playlist_cleared() itself never checks
                 # whether the playlist was actually detected in the first place.
                 if notify and self.previous['count_start'] >= self.previous['qty_start']:
-                    self.message, self.screen_message = monitored_playlist_cleared(
+                    self.message, self.screen_message, send_alerts = monitored_playlist_cleared(
                         self.previous, songstr, timediff, sp_track, sp_artist, sp_album)
+                    self._send_or_hold_alerts(send_alerts, compact_view, defer_screen_message)
                     # reset_counts() below clears self.screen_message again right after this - show
                     # it now, before that happens (see _emit_screen_message's own docstring).
                     self._emit_screen_message(compact_view, defer_screen_message)
@@ -5564,10 +5586,11 @@ class PlaylistTracker:
                     # so would need its own guard against double-announcing with the recheck below.
                     self._emit_screen_message(compact_view, defer_screen_message=False)
                     current_just_detected = True
-            if self.previous['count_end'] >= self.previous['qty_end']:
+            if self.previous['count_end'] >= self.previous['qty_end'] or new_session:
                 if notify and self.previous['count_start'] >= self.previous['qty_start']:
-                    self.message, self.screen_message = monitored_playlist_cleared(
+                    self.message, self.screen_message, send_alerts = monitored_playlist_cleared(
                         self.previous, songstr, timediff, sp_track, sp_artist, sp_album)
+                    self._send_or_hold_alerts(send_alerts, compact_view, defer_screen_message)
                     # reset_counts() below clears self.screen_message again right after this - show
                     # it now, before that happens (see _emit_screen_message's own docstring).
                     self._emit_screen_message(compact_view, defer_screen_message)
@@ -14180,20 +14203,27 @@ def notify_playlist_detected(notify_playlist, songstr, timediff, track, artist, 
 
 
 def notify_playlist_cleared(notify_playlist, songstr, timediff, track, artist, album):
-    """Fire the "playlist cleared" notification and return (playlist_message, playlist_screen_message).
+    """Build the "playlist cleared" messages: (playlist_message, playlist_screen_message, send_alerts).
 
-    Unlike notify_playlist_detected(), both strings are built unconditionally; only the actual
-    email/spreadsheet/push send is gated on notify_playlist.get('notify', NOTIFY_PLAYLIST_DETECTED).
+    Unlike notify_playlist_detected(), both strings are built unconditionally. send_alerts() fires the
+    email/spreadsheet/push alerts, gated on notify_playlist.get('notify', NOTIFY_PLAYLIST_DETECTED). It is
+    returned rather than called here so a caller can hold the alerts until after a new session's START
+    ntfy; everything it needs is captured now, since the playlist's counters are reset right after this.
     """
+    name, count_played = notify_playlist['name'], notify_playlist['count_played']
+    should_notify = notify_playlist.get('notify', NOTIFY_PLAYLIST_DETECTED)
     # count_played, not count_start: count_start is the detection counter, which an 'override' or a
     # playlist Spotify itself reports by name jump-starts to qty_start, so after one song it could read 3
-    playlist_message = f"*** Playlist '{notify_playlist['name']}' Cleared: {songstr} - Song Count: {notify_playlist['count_played']}"
-    playlist_screen_message = f"{timestring()}: {ERR_CODE}, [{timediff}] *** Playlist '{notify_playlist['name']}' Cleared, Song Count: {notify_playlist['count_played']}"
-    if notify_playlist.get('notify', NOTIFY_PLAYLIST_DETECTED):
-        update_spreadsheet_row(f"----------------- {notify_playlist['name']} Cleared -----", False)
-        send_email(f"{GMAIL_TAG}----------------- {notify_playlist['name']} Cleared -----", "  ", "  ", SMTP_SSL)
-        send_notification("cleared", playlist_message, "", track, artist, album, notify_playlist['name'], "", notify_playlist['count_played'])
-    return playlist_message, playlist_screen_message
+    playlist_message = f"*** Playlist '{name}' Cleared: {songstr} - Song Count: {count_played}"
+    playlist_screen_message = f"{timestring()}: {ERR_CODE}, [{timediff}] *** Playlist '{name}' Cleared, Song Count: {count_played}"
+
+    def send_alerts():
+        if should_notify:
+            update_spreadsheet_row(f"----------------- {name} Cleared -----", False)
+            send_email(f"{GMAIL_TAG}----------------- {name} Cleared -----", "  ", "  ", SMTP_SSL)
+            send_notification("cleared", playlist_message, "", track, artist, album, name, "", count_played)
+
+    return playlist_message, playlist_screen_message, send_alerts
 
 
 def monitored_playlist_detected(detected_playlist, songstr, timediff, print_msg, track="", artist="", album=""):
@@ -14216,8 +14246,7 @@ def monitored_playlist_detected(detected_playlist, songstr, timediff, print_msg,
 
 def monitored_playlist_cleared(cleared_playlist, songstr, timediff, track="", artist="", album=""):
     """Thin pass-through to notify_playlist_cleared(); kept separate to mirror monitored_playlist_detected()'s name."""
-    playlist_message, playlist_screen_message = notify_playlist_cleared(cleared_playlist, songstr, timediff, track, artist, album)
-    return playlist_message, playlist_screen_message
+    return notify_playlist_cleared(cleared_playlist, songstr, timediff, track, artist, album)
 
 
 # Runs a focused setup wizard for Spotify-to-Last.fm scrobble health monitoring
@@ -14874,12 +14903,6 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
 
             disappeared_counter = 0
 
-            # Compact view takes the screen after the initial report. The first line prints before playlist_suffix is reset
-            enter_compact_view_screen_mode()
-            if COMPACT_VIEW and initially_active:
-                compact_view_started_at = print_compact_view_active_banner()
-                print_compact_view_song()
-
             playlist_suffix = ""
             check_count = 0
             if COMPACT_VIEW:
@@ -15268,11 +15291,13 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                     # would otherwise print eagerly here needs to wait until after that banner
                     # prints, or it would read as belonging to the session that just ended.
                     friend_resuming_this_song = resumed_live_session or (not live_activity and (cur_ts - sp_ts_old) > activity_inactivity_check() and sp_active_ts_stop > 0)
+                    # A comeback's Cleared/Detected line belongs to the session this song opens, whose
+                    # [NN] count starts at 00 - not to the previous session's count, still running here
                     outcome = tracker.advance(
                         song_lookup_key, sp_playlist if is_playlist else "", hasTrack,
                         notify=True, active_user_ok=active_user_ok, apply_override=False, compact_view=COMPACT_VIEW,
-                        on_detected=on_detected, songstr=songstring(), timediff=time_diff_str(), sp_track=sp_track, sp_artist=sp_artist, sp_album=sp_album,
-                        defer_screen_message=friend_resuming_this_song)
+                        on_detected=on_detected, songstr=songstring(), timediff="00" if friend_resuming_this_song else time_diff_str(), sp_track=sp_track, sp_artist=sp_artist, sp_album=sp_album,
+                        defer_screen_message=friend_resuming_this_song, new_session=friend_resuming_this_song)
 
                     if outcome == "matched":
                         if not matched_cosmetics_applied:
@@ -15479,6 +15504,10 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             if tracker.pending_screen_message:
                                 print_to_screen_and_log(tracker.pending_screen_message)
                                 tracker.pending_screen_message = ""
+                            # Its alerts were held with it, so the Cleared ntfy follows the START ntfy too
+                            for send_alerts in tracker.pending_alerts:
+                                send_alerts()
+                            tracker.pending_alerts = []
                             # COMPACT_VIEW-only re-announce when a friend goes from offline back to active. LOOP C
                             # above already ran the full detection/counting state machine for this same song, so
                             # this only needs to check whether that already put a playlist over its threshold, and
