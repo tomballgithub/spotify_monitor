@@ -832,6 +832,42 @@ def test_live_resume_after_being_offline_shows_a_fresh_offset_in_jmk_mode(loop_e
     assert "[00]" in song_line, f"expected a fresh [00] offset right after resuming from being offline, got: {song_line!r}"
 
 
+# Regression: real production case (11/25 KEL) - the live feed's timestamp is the last position change,
+# not when the play began. A friend came back on a song stamped 07:39 that the monitor first saw playing
+# at 07:54; JMK_MODE started the session at that stamp, so a 3-minute session's END ntfy read "stopped
+# (after 14 mins)" and the START ntfy's offline time came out 14 minutes short. A stamp older than one
+# track length (plus two checks) when first seen playing is stale - the session starts when it was seen
+def test_live_comeback_on_a_stale_timestamp_starts_the_session_when_seen(loop_environment, monkeypatch, tmp_path):
+    monkeypatch.setattr(monitor, "JMK_MODE", True)
+    monkeypatch.setattr(monitor, "COMPACT_VIEW", True)
+    log_path = tmp_path / "monitor.log"
+    monkeypatch.setattr(monitor, "FINAL_LOG_PATH", str(log_path), raising=False)
+    monkeypatch.setattr(monitor.sys, "stdout", monitor.Logger(str(log_path)))
+    sent = []
+    monkeypatch.setattr(monitor, "send_notification", lambda *arguments, **keywords: sent.append((arguments, keywords)))
+    now = loop_environment.now
+    # First plays at now, then 12 paused checks (30s each) end that session; Second then shows up
+    # playing at now + 390 with a stamp of now + 60 - 330s old, past its 200s length + two 30s checks
+    snapshots = ([feed_entity(now)] + [feed_entity(now, playing=False)] * 12 + [feed_entity(now + 60, track=OTHER_TRACK_URI)]
+                 + [feed_entity(now + 60, track=OTHER_TRACK_URI, playing=False)] * 4)
+    run_live_snapshots(monkeypatch, loop_environment, snapshots)
+    log = log_path.read_text(encoding="utf-8")
+
+    # Offline from the first session's last activity (now) until the comeback was seen (now + 390), not until the stale stamp
+    assert "Friend got ACTIVE after being offline for 6 minutes" in log, log
+    # The comeback session runs from when it was seen, so its END title is seconds long, not the 5+ minutes back to the stamp
+    session_lengths = [line for line in log.splitlines() if "Friend got INACTIVE after listening to music for" in line]
+    assert len(session_lengths) == 2 and "minute" not in session_lengths[1], session_lengths
+    end_titles = [keywords.get("timediffstr", arguments[7] if len(arguments) > 7 else "") for arguments, keywords in sent if arguments[0] == "inactive"]
+    assert len(end_titles) == 2 and "min" not in end_titles[1], end_titles
+    # The playback timing made the same mistake: the play counts from when it was seen, so the pause and the
+    # played-for time are seconds, not "5 minutes" back to the stamp (KEL: "14 minutes", "350%" of a 4-minute song)
+    pauses = [line for line in log.splitlines() if line.startswith("User PAUSED playing after")]
+    assert len(pauses) == 2 and "minute" not in pauses[1], pauses
+    played = [line.split(" (out of")[0] for line in log.splitlines() if line.startswith("User played the last track for:")]
+    assert len(played) == 2 and "minute" not in played[1], played
+
+
 # Regression: the per-song line printer decided "is this a resume?" with the buddylist timer
 # (SPOTIFY_INACTIVITY_CHECK) while the "Friend got ACTIVE after being offline" block decided it with
 # the live backend's own (SPOTIFY_LIVE_INACTIVITY_CHECK, via activity_inactivity_check()). With the

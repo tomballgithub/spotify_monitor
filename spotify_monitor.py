@@ -142,6 +142,8 @@ VERSION = "3.6"
 # 2026/11/07: Removed the duplicate compact-view startup block (Start banner and first song printed twice) (via Claude)
 # 2026/11/07: Comeback Detected alerts no longer show the playlist's icon twice (via Claude)
 # 2026/11/07: Documented that a playlist's Cleared Song Count includes only songs on the playlist; "*" songs aren't counted (via Claude)
+# 2026/11/28: Live-feed comeback on a stale timestamp starts the session when seen (KEL "stopped after 14 mins" for a 3-min session) (via Claude)
+# 2026/11/28: Live playback timing ignores a start older than one track length, so "PAUSED after" and "played for" aren't inflated (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -10004,6 +10006,13 @@ class LivePlaybackTiming:
             self.segment_started_at = now
         if self.first_sample and not start_observed and source_ts is not None and source_ts <= now and now - source_ts <= duration + max_gap:
             self.segment_started_at = source_ts
+        elif duration > 0 and self.segment_started_at < now - (duration + max_gap):
+            # A start more than one track length (plus the sampling gap) back can't be this play's - the feed would have
+            # moved on by now. A comeback's resume takes its start from the feed timestamp, the last position change,
+            # which can be long stale: 11/25 KEL, stamped 07:39 but first seen playing at 07:54, logged "PAUSED playing
+            # after 14 minutes" and "played the last track for 14 minutes (350%)" for a 4-minute song. Start it when seen
+            self.segment_started_at = now
+            self.precise = False
         self.track_started_at = self.segment_started_at
         # The feed timestamp is the last position change, so it predicts the finish even when the start itself was not observed
         origin = self.anchor_ts if self.anchor_ts is not None else self.track_started_at
@@ -15486,7 +15495,12 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
 
                         if live_activity:
                             if JMK_MODE:
-                                sp_active_ts_start = sp_ts # reset start time to [00], same as the buddylist JMK_MODE case below - live_timing.session_started_at defaults to the real time this resume was noticed (see LiveTiming.start_track()'s first_sample check, which won't retrigger on a friend this object has already been tracking), not to sp_ts, so it can land AFTER sp_ts and print a negative offset for this first song
+                                # reset start time to [00], same as the buddylist JMK_MODE case below - live_timing.session_started_at defaults to the real time this resume was noticed (see LiveTiming.start_track()'s first_sample check, which won't retrigger on a friend this object has already been tracking), not to sp_ts, so it can land AFTER sp_ts and print a negative offset for this first song.
+                                # The live feed's sp_ts is the last position change, though, not when this play began. First seen playing
+                                # more than one track length (plus two checks) after it, it's stale - 11/25 KEL: a 07:39 timestamp first seen
+                                # playing at 07:54 made a 3-minute session read "stopped (after 14 mins)" and the offline time 14 minutes short.
+                                # The same plausibility rule LiveTiming.start_track() applies; the session then starts when the comeback was seen
+                                sp_active_ts_start = sp_ts if cur_ts - sp_ts <= sp_track_duration + check_interval * 2 else cur_ts
                             else:
                                 sp_active_ts_start = int(live_timing.session_started_at)
                         elif JMK_MODE:
