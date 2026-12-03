@@ -144,6 +144,7 @@ VERSION = "3.6"
 # 2026/11/07: Documented that a playlist's Cleared Song Count includes only songs on the playlist; "*" songs aren't counted (via Claude)
 # 2026/11/28: Live-feed comeback on a stale timestamp starts the session when seen (KEL "stopped after 14 mins" for a 3-min session) (via Claude)
 # 2026/11/28: Live playback timing ignores a start older than one track length, so "PAUSED after" and "played for" aren't inflated (via Claude)
+# 2026/12/02: Detected/Cleared alerts send the ntfy before the Sheets row and email, so it isn't delayed up to a minute (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -14236,10 +14237,12 @@ def notify_playlist_detected(notify_playlist, songstr, timediff, track, artist, 
     """
     playlist_screen_message = f"{timestring()}: {ERR_CODE}, [{timediff}] *** Playlist '{notify_playlist['name']}' Detected"
     if notify_playlist.get('notify', NOTIFY_PLAYLIST_DETECTED):
-        update_spreadsheet_row(f"----------------- {notify_playlist['name']} Detected -----", False)
-        send_email(f"{GMAIL_TAG}----------------- {notify_playlist['name']} Detected -----", "  ", "  ", SMTP_SSL)
+        # ntfy first: the Sheets row and email can take 30+ seconds between them (12/02 KEL: 9s + 24s), and the ntfy
+        # waiting behind them arrived a minute after the START ntfy for a playlist detected at that same moment
         playlist_message = f"*** Playlist '{notify_playlist['name']}' Detected: {songstr}"
         send_notification("detected", playlist_message, "", track, artist, album, notify_playlist['name'], "", 0)
+        update_spreadsheet_row(f"----------------- {notify_playlist['name']} Detected -----", False)
+        send_email(f"{GMAIL_TAG}----------------- {notify_playlist['name']} Detected -----", "  ", "  ", SMTP_SSL)
     return playlist_screen_message
 
 
@@ -14262,9 +14265,10 @@ def notify_playlist_cleared(notify_playlist, songstr, timediff, track, artist, a
 
     def send_alerts():
         if should_notify:
+            # ntfy first, so it isn't held up behind the Sheets row and email (see notify_playlist_detected)
+            send_notification("cleared", playlist_message, "", track, artist, album, name, "", count_played)
             update_spreadsheet_row(f"----------------- {name} Cleared -----", False)
             send_email(f"{GMAIL_TAG}----------------- {name} Cleared -----", "  ", "  ", SMTP_SSL)
-            send_notification("cleared", playlist_message, "", track, artist, album, name, "", count_played)
 
     return playlist_message, playlist_screen_message, send_alerts
 

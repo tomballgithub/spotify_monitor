@@ -548,3 +548,22 @@ class TestValidateAddPlaylistsToMonitor:
     def test_unknown_key_is_tolerated_not_rejected(self):
         result = monitor.validate_add_playlists_to_monitor([self._base(some_future_field="x")])
         assert len(result) == 1
+
+
+# Regression: real production case (12/02 KEL) - the Detected ntfy went out after the playlist's Sheets row and
+# email, which took 9s and 24s between them, so it arrived a minute after the START ntfy for a playlist detected
+# at that same moment. Detected and Cleared now send the ntfy first; the Sheets row and email follow, in their
+# usual order
+def test_detected_and_cleared_send_the_ntfy_before_the_sheets_row_and_email(monkeypatch):
+    sent = []
+    monkeypatch.setattr(monitor, "send_notification", lambda kind, *rest, **keywords: sent.append(f"ntfy:{kind}"))
+    monkeypatch.setattr(monitor, "update_spreadsheet_row", lambda text, *rest, **keywords: sent.append("sheets") or ("", ""))
+    monkeypatch.setattr(monitor, "send_email", lambda subject, *rest, **keywords: sent.append("email") or 0)
+    playlist = make_playlist(notify=True)
+    playlist["count_played"] = 3
+
+    monitor.notify_playlist_detected(playlist, "SONGA - Artist (Album)", "00", "SONGA", "Artist", "Album")
+    _, _, send_alerts = monitor.notify_playlist_cleared(playlist, "OFFLIST - Artist (Album)", "09", "OFFLIST", "Artist", "Album")
+    send_alerts()
+
+    assert sent == ["ntfy:detected", "sheets", "email", "ntfy:cleared", "sheets", "email"], sent
