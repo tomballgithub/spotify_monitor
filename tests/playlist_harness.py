@@ -131,8 +131,14 @@ class PlaylistSession:
 
         monkeypatch.setattr(monitor, "send_email", lambda *a, **k: None)
         monkeypatch.setattr(monitor, "update_spreadsheet_row", lambda *a, **k: ("", ""))
-        monkeypatch.setattr(monitor, "send_notification",
-                             lambda *a, **k: self.notifications.append((a[0], a[1] if len(a) > 1 else k.get("message"))))
+        # Every call's full arguments too, for checks on fields other than the message (e.g. the playlist line)
+        self.notification_calls = []
+
+        def record_notification(*a, **k):
+            self.notifications.append((a[0], a[1] if len(a) > 1 else k.get("message")))
+            self.notification_calls.append((a, k))
+
+        monkeypatch.setattr(monitor, "send_notification", record_notification)
         monkeypatch.setattr(monitor, "spotify_get_access_token_from_sp_dc", lambda cookie: "fake-token")
         monkeypatch.setattr(monitor, "spotify_get_access_token_from_client_auto", lambda *a, **k: "fake-token")
         monkeypatch.setattr(monitor, "spotify_get_track_info", lambda access_token, track_uri: {

@@ -567,3 +567,47 @@ def test_detected_and_cleared_send_the_ntfy_before_the_sheets_row_and_email(monk
     send_alerts()
 
     assert sent == ["ntfy:detected", "sheets", "email", "ntfy:cleared", "sheets", "email"], sent
+
+
+# Regression: real production case (12/11 KEL) - the session's last song was off the detected playlist but
+# tolerated, so its screen line read "[Discovery Zone]*", yet neither ntfy showed the "*":
+# - the song ntfy (upstream's song webhook) builds its playlist line from playlist_suffix, worked out before the
+#   playlist tracker decides the song is off the list
+# - the END ntfy is built minutes later, after compact view had cleared the "*" flag following the song's block
+# Both now show "[Test Playlist]*" - once, after the bracket, as on screen - and the next session's first song
+# doesn't inherit it
+def test_song_and_end_notifications_show_the_shuffle_icon(monkeypatch):
+    base = int(real_time.time())
+    seq = [
+        (song("SONGA", 0, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base),
+        (song("SONGB", 180, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 180),
+        (song("SONGA", 360, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 360),  # 3/3 -> Detected
+        (song("OFFLIST1", 540, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 540),  # tolerated: "*"
+        (song("OFFLIST1", 540, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 630),  # idle -> END
+        # comes back on an on-list song: the new session's first line must not carry the old "*"
+        (song("SONGB", 900, "Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", base), base + 910),
+    ]
+    song_bodies = []
+    monkeypatch.setattr(monitor, "SONG_NOTIFICATION", True)
+    monkeypatch.setattr(monitor, "send_notification_channels",
+                        lambda kind, subject, *rest, **keywords: song_bodies.append(keywords.get("body_short", "")) or (False, False))
+    session = PlaylistSession(monkeypatch, make_playlist(), seq, iterations=20, inactivity_check_seconds=60)
+    records = {r["offset"]: r for r in session.song_records()}
+    assert records[9]["track"].startswith("OFFLIST1") and records[9]["icon_add"] is True, records[9]
+
+    # The song ntfy's last line
+    offlist_bodies = [body for body in song_bodies if body.startswith("OFFLIST1")]
+    assert offlist_bodies and offlist_bodies[0].splitlines()[-1] == "[Test Playlist]*", song_bodies
+
+    # The END ntfy: deliver_jmk_ntfy() turns the playlist argument into its last line
+    ends = [(arguments, keywords) for arguments, keywords in session.notification_calls if arguments[0] == "inactive"]
+    assert len(ends) == 1 and "OFFLIST1" in ends[0][0][1], ends
+    webhooks = []
+    monkeypatch.setattr(monitor, "send_webhook", lambda **keywords: webhooks.append(keywords))
+    monkeypatch.setattr(monitor, "ERR_CODE", "KEL")
+    monitor.deliver_jmk_ntfy(*ends[0][0])
+    assert webhooks[0]["description"].splitlines()[-1] == "[Test Playlist]*", webhooks
+
+    # The next session's first song carries no "*"
+    assert records[0]["icon_add"] is False, records[0]
+    assert [body for body in song_bodies if body.startswith("SONGB")][-1].splitlines()[-1] == "[Test Playlist]", song_bodies

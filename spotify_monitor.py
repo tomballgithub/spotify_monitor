@@ -145,6 +145,7 @@ VERSION = "3.6"
 # 2026/11/28: Live-feed comeback on a stale timestamp starts the session when seen (KEL "stopped after 14 mins" for a 3-min session) (via Claude)
 # 2026/11/28: Live playback timing ignores a start older than one track length, so "PAUSED after" and "played for" aren't inflated (via Claude)
 # 2026/12/02: Detected/Cleared alerts send the ntfy before the Sheets row and email, so it isn't delayed up to a minute (via Claude)
+# 2026/12/11: Song and END ntfys show "[Discovery Zone]*" for a song not on the playlist; both dropped the "*" (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -5139,18 +5140,23 @@ def deliver_jmk_ntfy(notification_type, message, image_url, track, artist, album
 
     if not playlist:
         playlist = "unknown playlist"
+    # A song not on the playlist arrives as "Name*" (sp_playlist + iconstring()). Show the "*" after the bracket,
+    # "[Name]*", as the screen line and the song ntfy do, not inside it
+    playlist_line = f"[{playlist}]"
+    if ICON_SONG_MISSING_FROM_PLAYLIST and playlist.endswith(ICON_SONG_MISSING_FROM_PLAYLIST):
+        playlist_line = f"[{playlist[:-len(ICON_SONG_MISSING_FROM_PLAYLIST)].rstrip()}]{ICON_SONG_MISSING_FROM_PLAYLIST}"
     print_debug(f"send_ntfy_msg -> {message}")
     print_debug(f"send_ntfy_url -> {image_url}")
 
     # Defaults in case none of the branches below match (e.g. message doesn't contain
     # "' Detected" or "' Cleared") - avoids UnboundLocalError at send_webhook() below
     title = f'{ERR_CODE} @ {timediffstr} mins & {count} songs'
-    body = f"{track}\n{artist}\n{album}" if playlist == "unknown playlist" else f"{track}\n{artist}\n{album}\n[{playlist}]"
+    body = f"{track}\n{artist}\n{album}" if playlist == "unknown playlist" else f"{track}\n{artist}\n{album}\n{playlist_line}"
 
     if (message[0:3] == "***") and ("Discovery Zone" in message):
         if "' Detected" in message:
             title = f"Playlist '{playlist}' Detected"
-            body = f"{track}\n{artist}\n{album}\n[{playlist}]"
+            body = f"{track}\n{artist}\n{album}\n{playlist_line}"
             image_url = URL_DZ
             emoji = "heart"
             priority = priority_dz # change priority from default
@@ -5164,7 +5170,7 @@ def deliver_jmk_ntfy(notification_type, message, image_url, track, artist, album
     elif (message[0:3] == "***") and ("Liked Songs" in message):
         if "' Detected" in message:
             title = f"Playlist '{playlist}' Detected"
-            body = f"{track}\n{artist}\n{album}\n[{playlist}]"
+            body = f"{track}\n{artist}\n{album}\n{playlist_line}"
             image_url = URL_LIKED
             emoji = "blue_heart"
         elif "' Cleared" in message:
@@ -5179,7 +5185,7 @@ def deliver_jmk_ntfy(notification_type, message, image_url, track, artist, album
         if playlist == "unknown playlist":
             body = f"{track}\n{artist}\n{album}"
         else:
-            body = f"{track}\n{artist}\n{album}\n[{playlist}]"
+            body = f"{track}\n{artist}\n{album}\n{playlist_line}"
         emoji = "green_circle"
         priority = priority_start # change priority from default
 
@@ -5188,7 +5194,7 @@ def deliver_jmk_ntfy(notification_type, message, image_url, track, artist, album
         if playlist == "unknown playlist":
             body = f"{track}\n{artist}\n{album}"
         else:
-            body = f"{track}\n{artist}\n{album}\n[{playlist}]"
+            body = f"{track}\n{artist}\n{album}\n{playlist_line}"
         emoji = "stop_sign"
         priority = priority_stop # change priority from default
 
@@ -5200,7 +5206,7 @@ def deliver_jmk_ntfy(notification_type, message, image_url, track, artist, album
         if playlist == "unknown playlist":
             body = f"{track}\n{artist}\n{album}"
         else:
-            body = f"{track}\n{artist}\n{album}\n[{playlist}]"
+            body = f"{track}\n{artist}\n{album}\n{playlist_line}"
 
     send_webhook(title=title, description=(body), force=True, image_url=image_url, ntfy_priority=priority, ntfy_tags=emoji)
 
@@ -6898,10 +6904,12 @@ def build_ntfy_webhook_message(title: str, description: str) -> tuple[str, str]:
 
 
 # Builds one compact ntfy playback body with an optional playlist name and suffix
-def build_short_ntfy_body(track: str, artist: str, album: str, playlist: str = "", playlist_suffix: str = "") -> str:
+def build_short_ntfy_body(track: str, artist: str, album: str, playlist: str = "", playlist_suffix: str = "", icon: str = "") -> str:
     lines = [track, artist, album]
     if playlist:
-        lines.append(f"[{playlist}{playlist_suffix}]")
+        # icon: ICON_SONG_MISSING_FROM_PLAYLIST for a song not on the playlist shown, after the bracket as on screen -
+        # playlist_suffix is worked out before the playlist tracker decides that, so it never carries it (12/11 KEL)
+        lines.append(f"[{playlist}{playlist_suffix}]{icon}")
     return "\n".join(lines)
 
 
@@ -14466,6 +14474,9 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
 
     active_ever = False
     icon_add = False
+    # icon_add as the last song line showed it: compact view clears icon_add right after each song's block,
+    # but the END ntfy, sent minutes later, is about that same song and should still show its "*"
+    last_song_icon_add = False
     hasTrack = False
     sp_playlist_owner = ""
     sp_playlist_image_url = ""
@@ -14847,7 +14858,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                     m_subject_short = f"{sp_username} is now active"
                     m_body = f"{activity_label}: {sp_artist} - {sp_track}\nDuration: {display_time(sp_track_duration)}{playlist_m_body}\nAlbum: {sp_album}{context_m_body}{music_section_text}{lyrics_section_text}\n\nLast activity: {get_date_from_ts(sp_ts)}{get_cur_ts(nl_ch + 'Timestamp: ')}"
                     m_body_html = f"<html><head></head><body>{escape(activity_label)}: <b><a href=\"{escape_html_attr(sp_artist_url)}\">{escape(sp_artist)}</a> - <a href=\"{escape_html_attr(sp_track_url)}\">{escape(sp_track)}</a></b><br>Duration: {display_time(sp_track_duration)}{playlist_m_body_html}<br>Album: <a href=\"{escape_html_attr(sp_album_url)}\">{escape(sp_album)}</a>{context_m_body_html}{music_section_html}{lyrics_section_html}<br><br>Last activity: <b>{get_date_from_ts(sp_ts)}</b>{get_cur_ts('<br>Timestamp: ')}</body></html>"
-                    m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix)
+                    m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix, ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
                     if JMK_MODE:
                         # This whole block is synchronous network I/O (2 Sheets writes, 2 emails) with
                         # no timeout tightening and no way to interrupt it cleanly - it's the usual
@@ -15601,7 +15612,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         lyrics_section_html = f"<br><br>{lyrics_urls_html}" if lyrics_urls_html else ""
                         m_body = f"{activity_label}: {sp_artist} - {sp_track}\nDuration: {display_time(sp_track_duration)}{played_for_m_body}{playlist_m_body}\nAlbum: {sp_album}{context_m_body}{music_section_text}{lyrics_section_text}\n\n{friend_active_m_body}{last_activity_m_body}{get_cur_ts(nl_ch + 'Timestamp: ')}"
                         m_body_html = f"<html><head></head><body>{escape(activity_label)}: <b><a href=\"{escape_html_attr(sp_artist_url)}\">{escape(sp_artist)}</a> - <a href=\"{escape_html_attr(sp_track_url)}\">{escape(sp_track)}</a></b><br>Duration: {display_time(sp_track_duration)}{played_for_m_body_html}{playlist_m_body_html}<br>Album: <a href=\"{escape_html_attr(sp_album_url)}\">{escape(sp_album)}</a>{context_m_body_html}{music_section_html}{lyrics_section_html}<br><br>{friend_active_m_body_html}{last_activity_m_body_html}{get_cur_ts('<br>Timestamp: ')}</body></html>"
-                        m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix)
+                        m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix, ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
 
                         active_ever = True
                         if ACTIVE_NOTIFICATION or webhook_event_enabled("active"):
@@ -15659,7 +15670,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         m_subject_short = f"{sp_username} looped a song {song_on_loop} times"
                         m_body = f"{activity_label}: {sp_artist} - {sp_track}\nDuration: {display_time(sp_track_duration)}{played_for_m_body}{playlist_m_body}\nAlbum: {sp_album}{context_m_body}{music_section_text}{lyrics_section_text}\n\nUser plays song on LOOP ({song_on_loop} times)\n\nSongs played: {songs_played_text(listened_songs, activity_ts, sp_active_ts_start)}{last_activity_m_body}{get_cur_ts(nl_ch + 'Timestamp: ')}"
                         m_body_html = f"<html><head></head><body>{escape(activity_label)}: <b><a href=\"{escape_html_attr(sp_artist_url)}\">{escape(sp_artist)}</a> - <a href=\"{escape_html_attr(sp_track_url)}\">{escape(sp_track)}</a></b><br>Duration: {display_time(sp_track_duration)}{played_for_m_body_html}{playlist_m_body_html}<br>Album: <a href=\"{escape_html_attr(sp_album_url)}\">{escape(sp_album)}</a>{context_m_body_html}{music_section_html}{lyrics_section_html}<br><br>User plays song on LOOP (<b>{song_on_loop}</b> times)<br><br>Songs played: {songs_played_text(listened_songs, activity_ts, sp_active_ts_start)}{last_activity_m_body_html}{get_cur_ts('<br>Timestamp: ')}</body></html>"
-                        m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix)
+                        m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix, ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
                         email_succeeded, webhook_succeeded = send_notification_channels("loop", m_subject, m_body, m_body_html, SONG_ON_LOOP_NOTIFICATION and not email_sent, webhook_event_enabled("loop") and not webhook_sent, image_url=sp_album_image_url, subject_short=m_subject_short, body_short=m_body_short)
                         email_sent = email_sent or email_succeeded
                         webhook_sent = webhook_sent or webhook_succeeded
@@ -15684,7 +15695,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         m_subject_short = build_short_ntfy_session_subject(sp_username, calculate_timespan(int(activity_ts), int(sp_active_ts_start), show_seconds=False, short=True), listened_songs)
                         m_body = f"{activity_label}: {sp_artist} - {sp_track}\nDuration: {display_time(sp_track_duration)}{played_for_m_body}{playlist_m_body}\nAlbum: {sp_album}{context_m_body}{music_section_text}{lyrics_section_text}\n\nSongs played: {songs_played_text(listened_songs, activity_ts, sp_active_ts_start)}{last_activity_m_body}{get_cur_ts(nl_ch + 'Timestamp: ')}"
                         m_body_html = f"<html><head></head><body>{escape(activity_label)}: <b><a href=\"{escape_html_attr(sp_artist_url)}\">{escape(sp_artist)}</a> - <a href=\"{escape_html_attr(sp_track_url)}\">{escape(sp_track)}</a></b><br>Duration: {display_time(sp_track_duration)}{played_for_m_body_html}{playlist_m_body_html}<br>Album: <a href=\"{escape_html_attr(sp_album_url)}\">{escape(sp_album)}</a>{context_m_body_html}{music_section_html}{lyrics_section_html}<br><br>Songs played: {songs_played_text(listened_songs, activity_ts, sp_active_ts_start)}{last_activity_m_body_html}{get_cur_ts('<br>Timestamp: ')}</body></html>"
-                        m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix)
+                        m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix, ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
                         notification_type = "track" if on_the_list and ((TRACK_NOTIFICATION and email_song_enabled) or webhook_event_enabled("track")) else "song"
                         if JMK_MODE:
                             # Same synchronous-network-I/O timing as the session-start blocks above -
@@ -15712,6 +15723,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                     if listened_songs:
                         print("")
                         print(f"\nSongs played:\t\t\t{songs_played_text(listened_songs, activity_ts, sp_active_ts_start)}")
+                    last_song_icon_add = icon_add
                     if COMPACT_VIEW:
                         icon_add = False
                     hasTrack = False
@@ -15804,12 +15816,18 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             listened_songs_mbody += looped_songs_mbody
                             listened_songs_mbody_html += looped_songs_mbody_html
 
+                        # The END ntfy is about the last song, so it shows that song's "*" (12/11 KEL: "No Need For Leavin'" was
+                        # "[Discovery Zone]*" on its own line but "[Discovery Zone]" in the END ntfy, as compact view had already
+                        # cleared icon_add). iconstring() adds the "*", so the suffix itself leaves it out, as the song line's does
                         if is_playlist:
                             playlist_suffix = SPOTIFY_SUFFIX if sp_playlist_owner == "Spotify" else ""
-                            playlist_suffix += (ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
+                        icon_add = last_song_icon_add
 
                         if JMK_MODE:
                             send_notification("inactive", f"END: [{time_diff_str()}]: {songstring()}, Song Count: {listened_songs}", sp_playlist_image_url if sp_playlist_image_url else sp_album_image_url, sp_track, sp_artist, sp_album, (sp_playlist+iconstring()) if is_playlist else '', timediffstrtmp, listened_songs)
+                        # Back to cleared, so the next session's first song doesn't inherit this one's "*"
+                        if COMPACT_VIEW:
+                            icon_add = False
 
                         print(f"{listened_songs_text}\n")
 
@@ -15869,7 +15887,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             m_subject_short = build_short_ntfy_session_subject(sp_username, calculate_timespan(int(sp_active_ts_stop), int(sp_active_ts_start), show_seconds=False, short=True), listened_songs, inactive=True)
                             m_body = f"{activity_label}: {sp_artist} - {sp_track}\nDuration: {display_time(sp_track_duration)}{played_for_m_body}{playlist_m_body}\nAlbum: {sp_album}{context_m_body}{music_section_text}{lyrics_section_text}\n\nFriend got inactive after listening to music for {calculate_timespan(int(sp_active_ts_stop), int(sp_active_ts_start))}\nFriend played music from {get_range_of_dates_from_tss(sp_active_ts_start, sp_active_ts_stop, short=True, between_sep=' to ')}{paused_m_body}{invisible_m_body}{listened_songs_mbody}{last_track_m_body}{recent_songs_mbody}\n\nLast activity: {get_date_from_ts(sp_active_ts_stop)}\nInactivity timer: {display_time(activity_inactivity_check())}{get_cur_ts(nl_ch + 'Timestamp: ')}"
                             m_body_html = f"<html><head></head><body>{escape(activity_label)}: <b><a href=\"{escape_html_attr(sp_artist_url)}\">{escape(sp_artist)}</a> - <a href=\"{escape_html_attr(sp_track_url)}\">{escape(sp_track)}</a></b><br>Duration: {display_time(sp_track_duration)}{played_for_m_body_html}{playlist_m_body_html}<br>Album: <a href=\"{escape_html_attr(sp_album_url)}\">{escape(sp_album)}</a>{context_m_body_html}{music_section_html}{lyrics_section_html}<br><br>Friend got inactive after listening to music for <b>{calculate_timespan(int(sp_active_ts_stop), int(sp_active_ts_start))}</b><br>Friend played music from <b>{get_range_of_dates_from_tss(sp_active_ts_start, sp_active_ts_stop, short=True, between_sep='</b> to <b>')}</b>{paused_m_body_html}{invisible_m_body_html}{listened_songs_mbody_html}{last_track_m_body_html}{recent_songs_mbody_html}<br><br>Last activity: <b>{get_date_from_ts(sp_active_ts_stop)}</b><br>Inactivity timer: {display_time(activity_inactivity_check())}{get_cur_ts('<br>Timestamp: ')}</body></html>"
-                            m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix)
+                            m_body_short = build_short_ntfy_body(sp_track, sp_artist, sp_album, sp_playlist if is_playlist else "", playlist_suffix, ICON_SONG_MISSING_FROM_PLAYLIST if last_song_icon_add else "")
                             if not JMK_MODE:
                                 # jmk on 8/22/2026 JMK_MODE skip to remove duplicate alerts since my code sends this alert
                                 email_succeeded, webhook_succeeded = send_notification_channels("inactive", m_subject, m_body, m_body_html, INACTIVE_NOTIFICATION, image_url=sp_playlist_image_url or sp_album_image_url, subject_short=m_subject_short, body_short=m_body_short)
