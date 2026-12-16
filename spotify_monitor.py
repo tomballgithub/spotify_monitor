@@ -146,6 +146,7 @@ VERSION = "3.6"
 # 2026/11/28: Live playback timing ignores a start older than one track length, so "PAUSED after" and "played for" aren't inflated (via Claude)
 # 2026/12/02: Detected/Cleared alerts send the ntfy before the Sheets row and email, so it isn't delayed up to a minute (via Claude)
 # 2026/12/11: Song and END ntfys show "[Discovery Zone]*" for a song not on the playlist; both dropped the "*" (via Claude)
+# 2026/12/15: PLAYLIST_NAME_OVERRIDES config setting: {playlist ID: name} replaces a playlist's name, e.g. for the AI DJ (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -855,6 +856,22 @@ ENABLE_LYRICS_COM_URL = False
 # Leave empty to disable
 SPOTIFY_SUFFIX = ""
 
+# Your own names for playlists, shown everywhere the playlist name appears (screen, log, CSV, emails,
+# webhooks/ntfy, and ADD_PLAYLISTS_TO_MONITOR's 'name' matching). Useful for playlists Spotify gives no
+# name for, such as the AI DJ, which otherwise show as their URI (spotify:playlist:...)
+#
+# Provide a dictionary of {playlist ID: name}. The ID is the part after "spotify:playlist:" or
+# "open.spotify.com/playlist/"; the full URI or URL also works. A matching ID replaces the name
+# Spotify reports
+#
+# Example:
+# PLAYLIST_NAME_OVERRIDES = {
+#     "37i9dQZF1EYkqdzj48dyYq": "AI DJ Playlist",
+#     "dafsdfsfsdfsadfadsaW2Q23": "Made up name",
+# }
+#
+PLAYLIST_NAME_OVERRIDES = {}
+
 # The Spotify API sometimes doesn't report a specific public shared playlist for a friend, even
 # though a song of theirs is really on it (e.g. when Spotify's "smart shuffle" mixes it into their
 # queue). This lets you supply your own list of tracks for a playlist and have it detected locally
@@ -1189,6 +1206,7 @@ MONITORING_ACTIVE = False
 ENABLE_MUSIXMATCH_URL = False
 ENABLE_LYRICS_COM_URL = False
 SPOTIFY_SUFFIX = ""
+PLAYLIST_NAME_OVERRIDES = {}
 LOAD_TRACKS_FREQUENCY = 0
 OVERRIDE_PLAYLIST_AT_START = False
 NOTIFY_PLAYLIST_DETECTED = False
@@ -1256,6 +1274,7 @@ monitored_playlists_data = {}
 DEBUG_JMK = False
 count_overridden = False
 PRIVACY_SUBSTITUTIONS_INVALID_WARNED = False
+PLAYLIST_NAME_OVERRIDES_INVALID_WARNED = False
 
 import threading
 
@@ -9753,6 +9772,31 @@ def spotify_get_entity_name_spclient(uri, access_token):
     return payload.get("name") if isinstance(payload, dict) else None
 
 
+# The name PLAYLIST_NAME_OVERRIDES gives the playlist with this context URI, or None when it names none.
+# Keys may be the bare ID, the spotify:playlist: URI or an open.spotify.com URL
+def playlist_name_override(uri):
+    global PLAYLIST_NAME_OVERRIDES_INVALID_WARNED
+    overrides = globals().get("PLAYLIST_NAME_OVERRIDES")
+    if not overrides or not isinstance(uri, str) or not uri.startswith("spotify:playlist:"):
+        return None
+    if not isinstance(overrides, dict):
+        if not PLAYLIST_NAME_OVERRIDES_INVALID_WARNED:
+            print("* Warning: Ignoring PLAYLIST_NAME_OVERRIDES, expected a dictionary of {playlist ID: name}")
+            PLAYLIST_NAME_OVERRIDES_INVALID_WARNED = True
+        return None
+    playlist_id = uri.split(":", 2)[2]
+    for key, name in overrides.items():
+        if not isinstance(key, str) or not isinstance(name, str) or not key.strip() or not name.strip():
+            if not PLAYLIST_NAME_OVERRIDES_INVALID_WARNED:
+                print("* Warning: Ignoring invalid PLAYLIST_NAME_OVERRIDES entry, expected a non-empty string ID and name")
+                PLAYLIST_NAME_OVERRIDES_INVALID_WARNED = True
+            continue
+        key_id = key.strip().split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        if key_id == playlist_id:
+            return name.strip()
+    return None
+
+
 # Completes live activity names from existing metadata backends only when a track is displayed
 def spotify_complete_live_activity(info, access_token, track):
     if "sp_is_playing" not in info:
@@ -9762,7 +9806,7 @@ def spotify_complete_live_activity(info, access_token, track):
         info[target] = track.get(source) or ""
     context = info["sp_playlist_uri"]
     if context.startswith("spotify:playlist:"):
-        info["sp_playlist"] = spotify_activity_metadata("playlist", context, access_token) or context
+        info["sp_playlist"] = playlist_name_override(context) or spotify_activity_metadata("playlist", context, access_token) or context
     elif context == info["sp_album_uri"]:
         info["sp_playlist"] = info["sp_album"]
     elif context == track.get("sp_artist_uri"):
@@ -10100,7 +10144,7 @@ def spotify_list_friends(friend_activity, access_token):
         sp_username = friend["user"].get("name")
         sp_artist = friend["track"]["artist"].get("name")
         sp_album = friend["track"]["album"].get("name")
-        sp_playlist = friend["track"]["context"].get("name")
+        sp_playlist = playlist_name_override(friend["track"]["context"].get("uri")) or friend["track"]["context"].get("name")
         sp_track = friend["track"].get("name")
         sp_ts = friend.get("timestamp")
         sp_album_uri = friend["track"]["album"].get("uri")
@@ -10163,8 +10207,8 @@ def spotify_get_friend_info(friend_activity, uri):
             sp_artist = friend["track"]["artist"].get("name")
             sp_album = friend["track"]["album"].get("name")
             sp_album_uri = friend["track"]["album"].get("uri")
-            sp_playlist = friend["track"]["context"].get("name")
             sp_playlist_uri = friend["track"]["context"].get("uri")
+            sp_playlist = playlist_name_override(sp_playlist_uri) or friend["track"]["context"].get("name")
             sp_track = friend["track"].get("name")
             sp_track_uri = str(friend["track"].get("uri"))
             if "spotify:track:" in sp_track_uri:
