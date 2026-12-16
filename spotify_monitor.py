@@ -147,6 +147,7 @@ VERSION = "3.6"
 # 2026/12/02: Detected/Cleared alerts send the ntfy before the Sheets row and email, so it isn't delayed up to a minute (via Claude)
 # 2026/12/11: Song and END ntfys show "[Discovery Zone]*" for a song not on the playlist; both dropped the "*" (via Claude)
 # 2026/12/15: PLAYLIST_NAME_OVERRIDES config setting: {playlist ID: name} replaces a playlist's name, e.g. for the AI DJ (via Claude)
+# 2026/12/15: Email sends retry once after 5s on a dropped connection, timeout or 4xx reply; the log now records the SMTP error itself (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -6482,6 +6483,24 @@ def smtp_quit_quietly(smtp_object):
             debug_print("SMTP close", outcome="failed", error=f"{type(close_error).__name__}: {close_error}")
 
 
+# Seconds send_email() waits before its one retry of a failed send
+SMTP_RETRY_DELAY = 5
+
+
+# True for an SMTP failure worth one more try: a dropped or refused connection, a timeout or a temporary
+# (4xx) server reply. Rejected credentials, a permanent (5xx) refusal or a bad message would only fail again
+def smtp_failure_is_transient(error):
+    if isinstance(error, smtplib.SMTPAuthenticationError):
+        return False
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        codes = [code for code, _ in error.recipients.values()]
+        return bool(codes) and all(400 <= code < 500 for code in codes)
+    if isinstance(error, smtplib.SMTPResponseException):
+        return 400 <= error.smtp_code < 500
+    # SMTPServerDisconnected, SMTPConnectError's socket errors, timeouts, resets and TLS handshake drops
+    return isinstance(error, (smtplib.SMTPServerDisconnected, OSError))
+
+
 # Sends email notification through the shared SMTP validation and login path
 def send_email(subject, body, body_html, use_ssl, smtp_timeout=15, report_delivery=True, smtp_object=None):
     """smtp_object: an already-connected-and-logged-in SMTP session (from smtp_connect_and_login())
@@ -6509,31 +6528,50 @@ def send_email(subject, body, body_html, use_ssl, smtp_timeout=15, report_delive
         return 1
 
     owns_connection = smtp_object is None
-    try:
-        if owns_connection:
-            smtp_object = smtp_connect_and_login(use_ssl, smtp_timeout)
-        email_msg = MIMEMultipart('alternative')
-        email_msg["From"] = SENDER_EMAIL
-        email_msg["To"] = RECEIVER_EMAIL
-        email_msg["Subject"] = str(Header(subject, 'utf-8'))
+    # A failure that may be momentary (about 0.2% of sends: a dropped connection or a busy server) gets one
+    # more try on a fresh connection after SMTP_RETRY_DELAY. Only a connection this call opened can be
+    # reopened, so a caller's shared connection gets a single try
+    attempts = 2 if owns_connection else 1
+    attempt = 1
+    for attempt in range(1, attempts + 1):
+        connection = smtp_object
+        try:
+            if owns_connection:
+                connection = smtp_connect_and_login(use_ssl, smtp_timeout)
+            email_msg = MIMEMultipart('alternative')
+            email_msg["From"] = SENDER_EMAIL
+            email_msg["To"] = RECEIVER_EMAIL
+            email_msg["Subject"] = str(Header(subject, 'utf-8'))
 
-        if body:
-            part1 = MIMEText(body, 'plain')
-            part1 = MIMEText(body.encode('utf-8'), 'plain', _charset='utf-8')
-            email_msg.attach(part1)
+            if body:
+                part1 = MIMEText(body, 'plain')
+                part1 = MIMEText(body.encode('utf-8'), 'plain', _charset='utf-8')
+                email_msg.attach(part1)
 
-        if body_html:
-            part2 = MIMEText(body_html, 'html')
-            part2 = MIMEText(body_html.encode('utf-8'), 'html', _charset='utf-8')
-            email_msg.attach(part2)
+            if body_html:
+                part2 = MIMEText(body_html, 'html')
+                part2 = MIMEText(body_html.encode('utf-8'), 'html', _charset='utf-8')
+                email_msg.attach(part2)
 
-        smtp_object.sendmail(SENDER_EMAIL, RECEIVER_EMAIL, email_msg.as_string())
-    except Exception as e:
-        print_recovery_error(e, "smtp")
-        return 1
-    finally:
-        if owns_connection:
-            smtp_quit_quietly(smtp_object)
+            if connection is None:
+                raise smtplib.SMTPServerDisconnected("No SMTP connection to send over")
+            connection.sendmail(SENDER_EMAIL, RECEIVER_EMAIL, email_msg.as_string())
+            break
+        except Exception as e:
+            # The error itself, kept in the log: without it, "details in log" in compact view pointed at nothing.
+            # sanitize_error_text() (via the advice) redacts the password and other secrets from it
+            detail = f"{type(e).__name__}: {e}"
+            if attempt < attempts and smtp_failure_is_transient(e):
+                print(f"* Email send failed ({sanitize_error_text(detail)}), retrying in {display_time(SMTP_RETRY_DELAY)}")
+            else:
+                print_recovery_error(e, "smtp", debug=True, detail=detail)
+                return 1
+        finally:
+            if owns_connection:
+                smtp_quit_quietly(connection)
+        time.sleep(SMTP_RETRY_DELAY)
+    if attempt > 1:
+        print("* Email sent on the second try")
     if report_delivery:
         verbose_delivery_print(f"Email sent to {RECEIVER_EMAIL}")
     return 0

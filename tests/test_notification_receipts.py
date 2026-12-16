@@ -17,20 +17,24 @@ def smtp_connection(monkeypatch):
     for name, value in {"SMTP_HOST": "smtp.example.test", "SMTP_PORT": 587, "SMTP_USER": "sender@example.test", "SMTP_PASSWORD": "test-password", "SENDER_EMAIL": "sender@example.test", "RECEIVER_EMAIL": "receiver@example.test", "DEBUG_MODE": False}.items():
         monkeypatch.setattr(monitor, name, value)
     monkeypatch.setattr(monitor.smtplib, "SMTP", Mock(return_value=connection))
+    # send_email() waits SMTP_RETRY_DELAY before retrying a failed send; the tests needn't
+    monkeypatch.setattr(monitor.time, "sleep", lambda seconds: None)
     return connection
 
 
 @pytest.mark.parametrize("failure_stage", ["quit", "sendmail", "login"])
-# Preserves the SMTP acceptance result when closing the session also fails
+# Preserves the SMTP acceptance result when closing the session also fails. A failed login or send is a
+# connection-type error, so it gets send_email()'s one retry: two sessions, each closed
 def test_smtp_cleanup_preserves_delivery_result(smtp_connection, capsys, failure_stage):
     smtp_connection.quit.side_effect = OSError("Session already closed")
     if failure_stage != "quit":
         getattr(smtp_connection, failure_stage).side_effect = OSError("SMTP operation failed")
     result = monitor.send_email("A complete subject", "A complete body", "", False, report_delivery=False)
     assert result == (0 if failure_stage == "quit" else 1)
-    assert smtp_connection.sendmail.call_count == (0 if failure_stage == "login" else 1)
-    smtp_connection.quit.assert_called_once()
-    smtp_connection.close.assert_called_once()
+    sessions = 1 if failure_stage == "quit" else 2
+    assert smtp_connection.sendmail.call_count == (0 if failure_stage == "login" else sessions)
+    assert smtp_connection.quit.call_count == sessions
+    assert smtp_connection.close.call_count == sessions
     output = capsys.readouterr().out
     assert "Email sent to" not in output
     if failure_stage == "quit":
