@@ -149,7 +149,7 @@ VERSION = "3.6.4"
 # 2026/12/15: PLAYLIST_NAME_OVERRIDES config setting: {playlist ID: name} replaces a playlist's name, e.g. for the AI DJ (via Claude)
 # 2026/12/15: Email sends retry once after 5s on a dropped connection, timeout or 4xx reply; the log now records the SMTP error itself (via Claude)
 # 2026/12/21: Merged upstream 3.6.4; --list shows Context (Album) per JMK_MODE; compact one-liners for activity outages are off only in JMK_MODE; find_song_in_playlists returns None, not False; webhook/test fixes (via Claude)
-# 2026/12/21: A monitored playlist (e.g. Discovery Zone) and any playlist shown with a "*" are never shown as "(by Spotify)", even when Spotify reports a Spotify-owned context for the song (via Claude)
+# 2026/12/21: A monitored playlist (e.g. Discovery Zone), including one shown with a "*", is never shown as "(by Spotify)" even when Spotify reports a Spotify-owned context (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -14711,9 +14711,9 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
         return playlist_suffix + (ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
 
     def drop_spotify_suffix():
-        # Called when the tracker puts a monitored playlist's name on the song, and wherever the song gets a "*".
-        # The suffix was worked out from the playlist Spotify reported (e.g. a Spotify-owned mix), so it must
-        # not follow the swapped-in name or stay beside a "*"
+        # The playlist tracker has put a monitored playlist's name on the song - this also covers a song it marks
+        # "*". The suffix was worked out from the playlist Spotify reported (e.g. a Spotify-owned mix), so it must
+        # not follow the swapped-in name
         nonlocal playlist_suffix, sp_playlist_owner
         sp_playlist_owner = ""
         if SPOTIFY_SUFFIX:
@@ -14933,7 +14933,6 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             # "*" before Detected has even fired misrepresents what the icon means.
                             if COMPACT_VIEW and JMK_MODE and tracker.current and tracker.current['count_start'] >= tracker.current['qty_start']: # 'hasTrack' is a JMK-specific code change
                                 icon_add = True
-                                drop_spotify_suffix()  # a song marked "*" is not on the playlist shown, so never "(by Spotify)"
             else:
                 hasTrack = False
                 sp_playlist_image_url = ""
@@ -14990,7 +14989,6 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                 playlist_m_body_html = f"<br>Playlist: <a href=\"{escape_html_attr(sp_playlist_url)}\">{escape(sp_playlist)}</a>"
                 if COMPACT_VIEW:
                     icon_add = True
-                    drop_spotify_suffix()  # a song marked "*" is not on the playlist shown, so never "(by Spotify)"
 
             print(f"\nUsername:\t\t\t{sp_username}")
             print(f"User URI ID:\t\t\t{sp_data['sp_uri']}")
@@ -15489,7 +15487,6 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                     # toward its own threshold.
                                     if COMPACT_VIEW and JMK_MODE and tracker.current and tracker.current['count_start'] >= tracker.current['qty_start']: # 'hasTrack' is a JMK-specific code change
                                         icon_add = True
-                                        drop_spotify_suffix()  # a song marked "*" is not on the playlist shown, so never "(by Spotify)"
                     else:
                         hasTrack = False
 
@@ -15618,7 +15615,6 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         if COMPACT_VIEW:
                             icon_add = True
 #jmk 2026/09/19                    listened_songs += 1
-                            drop_spotify_suffix()  # a song marked "*" is not on the playlist shown, so never "(by Spotify)"
         # main song line printer is here. A return from offline is skipped: the "Friend got ACTIVE after being
         # offline" block below opens that session with its banner and prints the song after it, so this must
         # use that block's exact condition, or a comeback matching only one of them prints the song twice (or
