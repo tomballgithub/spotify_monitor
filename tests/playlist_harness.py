@@ -113,7 +113,7 @@ class PlaylistSession:
     """
 
     def __init__(self, monkeypatch, playlist_config, friends_sequence, iterations,
-                 inactivity_check_seconds=60, compact_view=True, search_playlist_result=False):
+                 inactivity_check_seconds=60, compact_view=True, search_playlist_result=False, playlist_owner="Some Other User"):
         """playlist_config: a single playlist config dict (most tests - the resulting session
         tracks by session.playlist_name), or a list/tuple of them for scenarios that need more than
         one monitored playlist at once (e.g. one playlist's own "still counting up, not yet cleared"
@@ -147,7 +147,7 @@ class PlaylistSession:
             "sp_album_url": "http://x", "sp_album_image_url": "",
         })
         monkeypatch.setattr(monitor, "spotify_get_playlist_owner_and_image",
-                             lambda access_token, uri: ("Some Other User", ""))
+                             lambda access_token, uri: (playlist_owner, ""))
         # True simulates Spotify's own search confirming the song really is in whatever playlist
         # it's reporting as context - used to test that a song genuinely being in the reported
         # playlist doesn't stop it from ALSO counting toward a monitored playlist it's also on.

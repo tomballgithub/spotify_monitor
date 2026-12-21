@@ -611,3 +611,36 @@ def test_song_and_end_notifications_show_the_shuffle_icon(monkeypatch):
     # The next session's first song carries no "*"
     assert records[0]["icon_add"] is False, records[0]
     assert [body for body in song_bodies if body.startswith("SONGB")][-1].splitlines()[-1] == "[Test Playlist]", song_bodies
+
+
+# The "*" marks a song that is not on the playlist shown, so such a line never says "(by Spotify)" - even though
+# Spotify owns the playlist it was reported under (Today's Top Hits here)
+def test_a_song_marked_with_the_shuffle_icon_is_never_labelled_by_spotify(monkeypatch, capsys):
+    base = int(real_time.time())
+    context = ("Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
+    seq = [
+        (song("SONGA", 0, *context, base), base),
+        (song("SONGB", 180, *context, base), base + 180),
+        (song("SONGA", 360, *context, base), base + 360),  # 3/3 -> Detected
+        (song("OFFLIST1", 540, *context, base), base + 540),  # tolerated: "*"
+        (song("OFFLIST1", 540, *context, base), base + 630),  # idle -> END
+    ]
+    song_bodies = []
+    monkeypatch.setattr(monitor, "SPOTIFY_SUFFIX", " (by Spotify)")
+    monkeypatch.setattr(monitor, "SONG_NOTIFICATION", True)
+    monkeypatch.setattr(monitor, "send_notification_channels",
+                        lambda kind, subject, *rest, **keywords: song_bodies.append(keywords.get("body_short", "")) or (False, False))
+    session = PlaylistSession(monkeypatch, make_playlist(), seq, iterations=20, inactivity_check_seconds=60, playlist_owner="Spotify")
+    records = {r["offset"]: r for r in session.song_records()}
+    assert records[9]["track"].startswith("OFFLIST1") and records[9]["icon_add"] is True, records[9]
+    assert not records[9]["playlist"].endswith("(by Spotify)"), records[9]
+
+    offlist_bodies = [body for body in song_bodies if body.startswith("OFFLIST1")]
+    assert offlist_bodies and offlist_bodies[0].splitlines()[-1] == "[Test Playlist]*", song_bodies
+
+    ends = [(arguments, keywords) for arguments, keywords in session.notification_calls if arguments[0] == "inactive"]
+    webhooks = []
+    monkeypatch.setattr(monitor, "send_webhook", lambda **keywords: webhooks.append(keywords))
+    monkeypatch.setattr(monitor, "ERR_CODE", "KEL")
+    monitor.deliver_jmk_ntfy(*ends[0][0])
+    assert webhooks[0]["description"].splitlines()[-1] == "[Test Playlist]*", webhooks
