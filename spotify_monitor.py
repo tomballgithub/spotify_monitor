@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Author: Michal Szymanski <misiektoja-github@rm-rf.ninja>
-v3.6
+v3.6.4
 
 Tool implementing real-time tracking of Spotify friends music activity:
 https://github.com/misiektoja/spotify_monitor/
@@ -20,7 +20,7 @@ pycookiecheat (optional, used for Chrome, Brave and Chromium cookie import)
 colorama (optional, for better colours on Windows terminals)
 """
 
-VERSION = "3.6"
+VERSION = "3.6.4"
 
 # API 401 error means sp_dc cookie has expired. Lasts one year. 03/15/2025
 
@@ -222,7 +222,7 @@ SP_DC_COOKIE = "your_sp_dc_cookie_value"
 # ----------------------------
 
 # These settings enable the legacy Web API path for track and playlist metadata
-# Spotify requires the owner of every Development Mode app to keep an active Premium subscription
+# Spotify requires the owner of every Personal tier app to keep an active Premium subscription
 # Do not create a new Spotify app only for this tool because the web-player backend already provides the required metadata
 # Configure these values only for an app whose owner has Premium and that you have verified still supports the legacy endpoints
 # Restricted or incomplete apps fall back automatically to the anonymous Spotify web-player backend
@@ -493,6 +493,10 @@ SPOTIFY_DISAPPEARED_CHECK_INTERVAL = 180  # 3 minutes
 # Settings for both backends
 # ============================
 
+# Longest wait after the user was last seen before reporting a disappearance shared by at least two other friends; in seconds
+# Spotify sometimes drops several users at once for a minute or two. Set to 0 to report such disappearances at once
+FRIEND_ACTIVITY_GLITCH_HOLD = 300  # 5 minutes
+
 # How many recently listened songs to display in the inactive notification email
 # Set to 0 to disable the recently listened songs list
 INACTIVE_EMAIL_RECENT_SONGS_COUNT = 10
@@ -533,10 +537,10 @@ LASTFM_API_KEY = ""
 
 # Client ID from an app created in the Spotify Developer Dashboard
 # The app must allow the redirect URI below and authorize user-read-recently-played through PKCE
-# The app owner needs Spotify Premium in Development Mode
+# The app owner needs Spotify Premium on the Personal tier
 # Dashboard: https://developer.spotify.com/dashboard
-# App creation guide: https://developer.spotify.com/documentation/web-api/concepts/apps
-# PKCE guide: https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow
+# App creation guide: https://developer.spotify.com/personal/documentation/web-api/concepts/apps
+# PKCE guide: https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow
 # Easiest setup and reauthorization: run --setup-scrobble-health or --authorize-scrobble-health
 # Can also be set using --scrobble-client-id
 SPOTIFY_SCROBBLE_CLIENT_ID = ""
@@ -621,7 +625,7 @@ SKIPPED_SONG_THRESHOLD = 0.55  # song is treated as skipped if played for <= 55%
 
 # Spotify track ID to play when the user goes offline
 # Only applies when TRACK_SONGS or -g is enabled
-# Leave empty to simply pause
+# Leave empty to pause instead, unless playback was already paused when the user paused
 # SP_USER_GOT_OFFLINE_TRACK_ID = "5wCjNjnugSUqGDBrmQhn0e"
 SP_USER_GOT_OFFLINE_TRACK_ID = ""
 
@@ -1143,6 +1147,7 @@ SPOTIFY_ERROR_INTERVAL = 0
 SPOTIFY_INACTIVITY_CHECK = 0
 REMOVED_DISAPPEARED_COUNTER = 0
 SPOTIFY_DISAPPEARED_CHECK_INTERVAL = 0
+FRIEND_ACTIVITY_GLITCH_HOLD = 0
 INACTIVE_EMAIL_RECENT_SONGS_COUNT = 0
 PLAYED_FOR_DURATION_TOLERANCE = 0
 DETECT_CROSSFADED_SONGS = False
@@ -1352,6 +1357,9 @@ LIVE_STORM_SAMPLES = 2
 # Absence after which the live backend prints the follow and sharing advice, long enough to outlast a private session
 LIVE_ABSENCE_ADVICE_AFTER = 6 * 3600
 
+# Other friends that must leave the activity response along with the target for the absence to count as a feed glitch
+FRIEND_ACTIVITY_GLITCH_MIN_MISSING = 2
+
 # Short-lived profile and context metadata avoids extra requests on every track change
 SP_ACTIVITY_METADATA_CACHE: dict = {}
 
@@ -1470,17 +1478,21 @@ WEBHOOK_READY_CHECK_LABEL = "Webhook URL, headers and alert choices look valid"
 EMAIL_UNUSABLE_CHECK_LABEL = "Email alerts are enabled but unusable"
 OAUTH_GUIDE_URL = DOCS_BASE_URL + "/configuration/#spotify-oauth-app"
 SCROBBLE_AUTH_GUIDE_URL = DOCS_BASE_URL + "/configuration/#spotify-recent-play-authorization"
+LASTFM_API_KEY_GUIDE_URL = DOCS_BASE_URL + "/configuration/#lastfm-api-key"
+SCROBBLE_HEALTH_GUIDE_URL = DOCS_BASE_URL + "/configuration/#lastfm-scrobble-health"
 SPOTIFY_WEB_LOGIN_URL = "https://open.spotify.com/"
 SPOTIFY_DEVELOPER_DASHBOARD_URL = "https://developer.spotify.com/dashboard"
-SPOTIFY_APPS_GUIDE_URL = "https://developer.spotify.com/documentation/web-api/concepts/apps"
-SPOTIFY_PKCE_GUIDE_URL = "https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow"
-SPOTIFY_QUOTA_GUIDE_URL = "https://developer.spotify.com/documentation/web-api/concepts/quota-modes"
+SPOTIFY_APPS_GUIDE_URL = "https://developer.spotify.com/personal/documentation/web-api/concepts/apps"
+SPOTIFY_PKCE_GUIDE_URL = "https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow"
+SPOTIFY_QUOTA_GUIDE_URL = "https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal"
 SPOTIFY_SCROBBLE_AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 SPOTIFY_SCROBBLE_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_SCROBBLE_RECENT_URL = "https://api.spotify.com/v1/me/player/recently-played"
 SPOTIFY_SCROBBLE_ME_URL = "https://api.spotify.com/v1/me"
 SPOTIFY_SCROBBLE_SCOPE = "user-read-recently-played"
 LASTFM_API_ACCOUNTS_URL = "https://www.last.fm/api/accounts"
+# Shown wherever the Last.fm API key is requested
+LASTFM_PRO_NOTICE = "From 1 December 2026 Last.fm requires a Pro subscription on the account that owns the API key"
 CONTAINER_PLAYBACK_WARNING = "Host Spotify auto-play is unavailable by default inside the container because the container cannot control the Spotify client running on the host. Run Spotify Monitor locally if you need TRACK_SONGS or --track-in-spotify."
 
 STARTUP_BANNER = r"""
@@ -1730,7 +1742,7 @@ TARGET_INPUT_ERROR = "Invalid Spotify target. Use a raw user ID, spotify:user:US
 SPOTIFY_OBJECT_TYPES = frozenset({"user", "artist", "track", "album", "playlist"})
 
 # Stable machine-readable recovery categories exposed to tests and future renderers
-RECOVERY_CODES = frozenset({"config.missing", "config.invalid", "config.insecure", "dependency.missing", "secret.missing", "secret.entry", "auth.cookie_invalid", "auth.client_invalid", "auth.rejected", "auth.scrobble_expired", "network.unavailable", "network.timeout", "spotify.rate_limited", "spotify.quota_exceeded", "spotify.unavailable", "target.invalid", "target.not_found", "target.not_visible", "smtp.invalid", "smtp.authentication", "smtp.connection", "webhook.invalid", "webhook.rejected", "webhook.rate_limited", "webhook.connection", "file.unreadable", "file.unwritable", "resource.exhausted", "file.exists", "unknown"})
+RECOVERY_CODES = frozenset({"config.missing", "config.invalid", "config.insecure", "dependency.missing", "secret.missing", "secret.entry", "auth.cookie_invalid", "auth.client_invalid", "auth.rejected", "auth.scrobble_expired", "auth.api_key_invalid", "network.unavailable", "network.timeout", "spotify.rate_limited", "spotify.quota_exceeded", "spotify.unavailable", "lastfm.pro_required", "lastfm.rate_limited", "lastfm.unavailable", "target.invalid", "target.not_found", "target.not_visible", "smtp.invalid", "smtp.authentication", "smtp.connection", "webhook.invalid", "webhook.rejected", "webhook.rate_limited", "webhook.connection", "file.unreadable", "file.unwritable", "resource.exhausted", "file.exists", "unknown"})
 
 
 # Stores one stable recovery category with safe user-facing guidance
@@ -1900,11 +1912,12 @@ def recovery_http_status(error: Any) -> Optional[int]:
         return None
 
 
-# Creates one validated recovery advice value
+# Creates recovery advice with redacted diagnostics and credential-free generated instructions
 def make_recovery_advice(code: str, summary: str, fix: str, retryable: bool, detail: Any = "") -> RecoveryAdvice:
     if code not in RECOVERY_CODES:
         raise ValueError(f"Unsupported recovery code: {code}")
-    return RecoveryAdvice(code, sanitize_error_text(summary), sanitize_error_text(fix), retryable, sanitize_error_text(detail))
+    # Callers build fix from instructions and non-secret arguments, since replacing matching credentials would corrupt commands
+    return RecoveryAdvice(code, sanitize_error_text(summary), fix, retryable, sanitize_error_text(detail))
 
 
 # Adds a directly relevant documentation link on its own line
@@ -2035,9 +2048,55 @@ def unknown_failure_fix():
 TRANSIENT_NETWORK_FIX = "Usually nothing to do, the tool retries on its own. If it continues, check network access, DNS, firewall and proxy settings"
 
 
+# Explains how to save longer polling intervals or repeat their command-line overrides
+def polling_interval_fix(scrobble_health: bool = False) -> str:
+    if scrobble_health:
+        settings = "SCROBBLE_HEALTH_CHECK_INTERVAL"
+        options = "--scrobble-check-interval SECONDS"
+    elif live_activity_backend():
+        settings = "SPOTIFY_LIVE_CHECK_INTERVAL and SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL"
+        options = "--check-interval SECONDS and --active-check-interval SECONDS"
+    else:
+        settings = "SPOTIFY_CHECK_INTERVAL"
+        options = "--check-interval SECONDS"
+    return f"Increase {settings} in a configuration file you load and restart. Alternatively, restart with larger values for {options} and include those options on each run"
+
+
 # Tells whether a status code appears in a message as a whole number, so 4290 or a path segment such as /429 does not read as 429
 def mentions_status_code(code, message):
     return re.search(rf"(?<![\w/]){code}(?!\w)", message) is not None
+
+
+# Classifies a failed Last.fm request by its Last.fm error number, HTTP status or transport failure
+def classify_lastfm_error(error: "LastfmRequestError", safe_detail: str) -> RecoveryAdvice:
+    code = error.lastfm_code
+    status = error.status_code
+    if code == 33:
+        return make_recovery_advice("lastfm.pro_required", "Last.fm requires a Pro subscription on the account that owns the API key", recovery_fix_with_guide("Subscribe to Last.fm Pro on the Last.fm account that owns the API key. The key works again once the subscription is active", LASTFM_API_KEY_GUIDE_URL), False, safe_detail)
+    if code in (10, 26):
+        return make_recovery_advice("auth.api_key_invalid", "Last.fm rejected the configured API key", recovery_fix_with_guide(f"Copy the API key from {LASTFM_API_ACCOUNTS_URL} and save it with --set-lastfm-credentials", LASTFM_API_KEY_GUIDE_URL), False, safe_detail)
+    if code == 29 or (code is None and status == 429):
+        return make_recovery_advice("lastfm.rate_limited", "Last.fm is rate limiting requests", recovery_fix_with_guide(f"The monitor will retry automatically. If rate limiting continues: {polling_interval_fix(True)}", INTERVALS_GUIDE_URL), True, safe_detail)
+    if code in (6, 7) or (code is None and status == 404):
+        return make_recovery_advice("target.not_found", "Last.fm has no user with that name", recovery_fix_with_guide("Check LASTFM_USERNAME or the --lastfm-username value. A renamed or deleted profile cannot be checked", SCROBBLE_HEALTH_GUIDE_URL), False, safe_detail)
+    if code == 17:
+        return make_recovery_advice("target.not_visible", "The Last.fm profile hides its recent listening information", recovery_fix_with_guide("Turn off 'Hide recent listening information' in the privacy settings of that Last.fm profile", SCROBBLE_HEALTH_GUIDE_URL), False, safe_detail)
+    if code in (8, 11, 16) or (code is None and status is not None and 500 <= status <= 599):
+        return make_recovery_advice("lastfm.unavailable", "Last.fm is temporarily unavailable", recovery_fix_with_guide("Usually nothing to do, the tool retries on its own. If it continues, wait for Last.fm to recover", CONNECTION_GUIDE_URL), True, safe_detail)
+    if code is not None:
+        return make_recovery_advice("unknown", f"Last.fm rejected the request with error {code}" + (f": {error.reason}" if error.reason else ""), recovery_fix_with_guide(unknown_failure_fix(), DOCTOR_GUIDE_URL), True, safe_detail)
+    if status is not None and status >= 400:
+        return make_recovery_advice("unknown", f"Last.fm rejected the request with HTTP {status}", recovery_fix_with_guide(unknown_failure_fix(), DOCTOR_GUIDE_URL), True, safe_detail)
+    if any(isinstance(current, req.exceptions.SSLError) for current in iter_exc_chain(error)):
+        return make_recovery_advice("network.unavailable", "A secure connection to Last.fm could not be established", recovery_fix_with_guide("Check the system clock, CA certificates, firewall and TLS-inspecting proxy settings then retry", TLS_GUIDE_URL), True, safe_detail)
+    transport_code = network_failure_code(error)
+    if transport_code == "network.timeout":
+        return make_recovery_advice("network.timeout", "Last.fm did not answer in time", recovery_fix_with_guide(TRANSIENT_NETWORK_FIX, CONNECTION_GUIDE_URL), True, safe_detail)
+    if transport_code == "network.unavailable":
+        return make_recovery_advice("network.unavailable", "Last.fm could not be reached", recovery_fix_with_guide(TRANSIENT_NETWORK_FIX, CONNECTION_GUIDE_URL), True, safe_detail)
+    if status is not None:
+        return make_recovery_advice("lastfm.unavailable", "Last.fm returned an unexpected response", recovery_fix_with_guide("Usually nothing to do, the tool retries on its own. If it continues, wait for Last.fm to recover", CONNECTION_GUIDE_URL), True, safe_detail)
+    return make_recovery_advice("unknown", "The Last.fm request failed", recovery_fix_with_guide(unknown_failure_fix(), DOCTOR_GUIDE_URL), True, safe_detail)
 
 
 # Classifies a user-facing failure using typed errors, HTTP status and explicit context
@@ -2054,18 +2113,20 @@ def classify_recovery_error(error: Any = None, context: str = "runtime", detail:
     if error is not None and is_too_many_open_files(error):
         return make_recovery_advice("resource.exhausted", "This process ran out of file descriptors, which is a local limit and not a Spotify problem", recovery_fix_with_guide("Raise the file descriptor limit, for example with 'ulimit -n 4096', or set LimitNOFILE= if you run under systemd, then restart the tool", DESCRIPTOR_LIMIT_GUIDE_URL), False, safe_detail)
 
+    if isinstance(error, LastfmRequestError):
+        return classify_lastfm_error(error, safe_detail)
     if isinstance(error, SpotifyQuotaExceededError):
         wait_text = f" Spotify requested a wait of {display_time(error.retry_after)}." if error.retry_after is not None else ""
-        fix = f"Wait for the user-owned Spotify app quota to recover and increase --scrobble-check-interval if this repeats.{wait_text} Development Mode quota is shared across apps owned by the same developer account"
+        fix = f"Wait for the user-owned Spotify app quota to recover.{wait_text} If this repeats: {polling_interval_fix(True)}. Personal tier quota is shared across apps owned by the same developer account"
         return make_recovery_advice("spotify.quota_exceeded", "Spotify recent-play application quota is exhausted", recovery_fix_with_guide(fix, SPOTIFY_QUOTA_GUIDE_URL), True, safe_detail)
     if isinstance(error, SpotifyScrobbleAuthorizationError):
         if context == "authorize_scrobble_health":
             if "interactive terminal" in raw_message:
                 fix = "Run the command in an interactive terminal so it can open authorization and accept the redirected URL"
             elif "client id" in raw_message:
-                fix = f"Run --setup-scrobble-health or create an app at {SPOTIFY_DEVELOPER_DASHBOARD_URL} then pass its Client ID with --scrobble-client-id"
+                fix = f"Run --setup-scrobble-health to save the app settings or create an app at {SPOTIFY_DEVELOPER_DASHBOARD_URL} and include --scrobble-client-id CLIENT_ID each time you authorize or start monitoring"
             elif "redirect uri" in raw_message:
-                fix = "Register the exact redirect URI in the Spotify app settings then pass the same value with --scrobble-redirect-uri"
+                fix = "Register the exact redirect URI in the Spotify app settings. Save the same value as SPOTIFY_SCROBBLE_REDIRECT_URI in a configuration file you load or include --scrobble-redirect-uri URI each time you authorize or start monitoring"
             else:
                 fix = "Check the Spotify app settings then retry --authorize-scrobble-health"
             return make_recovery_advice("auth.scrobble_expired", safe_detail or "Spotify recent-play authorization did not complete", recovery_fix_with_guide(fix, SCROBBLE_AUTH_GUIDE_URL), False, safe_detail)
@@ -2127,7 +2188,7 @@ def classify_recovery_error(error: Any = None, context: str = "runtime", detail:
             fix = "Provide the required secret through a dotenv file, environment variable or supported command-line option"
         return make_recovery_advice("secret.missing", safe_detail or "A required secret is missing", recovery_fix_with_guide(fix, SECRETS_GUIDE_URL), False)
     if context == "target_missing":
-        return make_recovery_advice("target.invalid", "No Spotify target was provided", recovery_fix_with_guide("Provide a positional user ID, spotify:user URI or Spotify profile URL or set TARGET_USER_URI_ID", QUICK_START_GUIDE_URL), False)
+        return make_recovery_advice("target.invalid", "No Spotify target was provided", recovery_fix_with_guide("Provide a positional user ID, spotify:user URI or Spotify profile URL on each run or save TARGET_USER_URI_ID in a configuration file you load", QUICK_START_GUIDE_URL), False)
     if context == "target_invalid":
         return make_recovery_advice("target.invalid", "Invalid Spotify target", recovery_fix_with_guide("Pass a raw user ID, spotify:user:USER_ID or https://open.spotify.com/user/USER_ID", TARGET_GUIDE_URL), False, safe_detail)
     if context == "target_not_visible":
@@ -2199,9 +2260,9 @@ def classify_recovery_error(error: Any = None, context: str = "runtime", detail:
         return make_recovery_advice(code, summary, fix, True, safe_detail)
 
     if status == 429 or mentions_status_code("429", message) or any(term in message for term in ("too many requests", "rate limit")):
-        rate_limit_fix = "Wait before retrying and increase -c or --check-interval to reduce request frequency"
+        rate_limit_fix = f"Wait before retrying. If rate limiting continues: {polling_interval_fix()}"
         if context == "scrobble_health":
-            rate_limit_fix = "The monitor will retry automatically. If rate limiting continues, increase --scrobble-check-interval"
+            rate_limit_fix = f"The monitor will retry automatically. If rate limiting continues: {polling_interval_fix(True)}"
         return make_recovery_advice("spotify.rate_limited", "Spotify is rate limiting requests", recovery_fix_with_guide(rate_limit_fix, INTERVALS_GUIDE_URL), True, safe_detail)
     if status is not None and 500 <= status <= 599 or any(term in message for term in ("500 server", "502 server", "503 server", "504 server")):
         return make_recovery_advice("spotify.unavailable", "Spotify is temporarily unavailable", recovery_fix_with_guide("Usually nothing to do, the tool retries on its own. If it continues, wait for Spotify to recover", CONNECTION_GUIDE_URL), True, safe_detail)
@@ -2214,7 +2275,7 @@ def classify_recovery_error(error: Any = None, context: str = "runtime", detail:
             return make_recovery_advice("auth.client_invalid", "Spotify rejected the client credentials", recovery_fix_with_guide("Re-export the Spotify Desktop Client login request", CLIENT_GUIDE_URL), False, safe_detail)
         return make_recovery_advice("auth.rejected", "Spotify rejected authentication", recovery_fix_with_guide("Refresh the configured credentials then run --doctor", DOCTOR_GUIDE_URL), False, safe_detail)
     if status == 403 and context == "metadata":
-        return make_recovery_advice("spotify.unavailable", "The legacy Spotify metadata path is restricted", recovery_fix_with_guide("For a Development Mode app confirm its owner has active Spotify Premium. If Premium is inactive or legacy access remains restricted remove the optional OAuth credentials and use the automatic web-player fallback", OAUTH_GUIDE_URL), False, safe_detail)
+        return make_recovery_advice("spotify.unavailable", "The legacy Spotify metadata path is restricted", recovery_fix_with_guide("For a Personal tier app confirm its owner has active Spotify Premium. If Premium is inactive or legacy access remains restricted remove the optional OAuth credentials and use the automatic web-player fallback", OAUTH_GUIDE_URL), False, safe_detail)
     if status == 403:
         if context.startswith("cookie"):
             return make_recovery_advice("auth.rejected", "Spotify rejected the authenticated cookie request", recovery_fix_with_guide(cookie_auth_recovery_fix(), cookie_auth_recovery_guide_url()), False, safe_detail)
@@ -3127,6 +3188,16 @@ class LastfmConfigurationError(Exception):
     pass
 
 
+# Raised when a Last.fm request fails, so its advice names Last.fm rather than Spotify
+class LastfmRequestError(Exception):
+    # Keeps the Last.fm error number, HTTP status and Last.fm message of the failed request
+    def __init__(self, message: str, lastfm_code: Optional[int] = None, status_code: Optional[int] = None, reason: str = ""):
+        self.lastfm_code = lastfm_code
+        self.status_code = status_code
+        self.reason = reason
+        super().__init__(message)
+
+
 # Raised when scrobble-health PKCE authorization cannot be completed or persisted
 class SpotifyScrobbleAuthorizationError(Exception):
     pass
@@ -3911,6 +3982,7 @@ def run_set_lastfm_credentials(env_file=None, interactive=None, input_func=None,
             raise RecoveryError(secret_replacement_declined_advice("Last.fm API key", "--set-lastfm-credentials", SECRETS_GUIDE_URL))
     hidden_prompt = getpass.getpass if getpass_func is None else getpass_func
     print(colorize_links(f"* Create or view your Last.fm API account: {LASTFM_API_ACCOUNTS_URL}"))
+    print(f"* {LASTFM_PRO_NOTICE}")
     try:
         api_key = read_secret_privately(hidden_prompt, "Enter the Last.fm API key privately: ").strip()
     except (EOFError, KeyboardInterrupt):
@@ -3938,7 +4010,7 @@ def run_set_lastfm_credentials(env_file=None, interactive=None, input_func=None,
 def print_spotify_scrobble_app_guidance(redirect_uri: str) -> None:
     print("\nSpotify recent-play app\n")
     print("Scrobble health needs a Spotify app owned by you so its API quota is not shared with every Spotify Monitor user.")
-    print("The Spotify account that owns a Development Mode app must have Premium.")
+    print("The Spotify account that owns a Personal tier app must have Premium.")
     print(colorize_links(f"\n1. Open the Spotify Developer Dashboard: {SPOTIFY_DEVELOPER_DASHBOARD_URL}"))
     print("2. Create an app or open an existing app.")
     print(f"3. Add this exact Redirect URI in the app settings: {redirect_uri}")
@@ -3979,11 +4051,13 @@ def run_authorize_scrobble_health(client_id: Optional[str] = None, redirect_uri:
         raise SpotifyScrobbleAuthorizationError(f"Could not update dotenv destination '{destination}'. Choose a writable path and check file permissions") from None
     selected_config = config_path or find_scrobble_health_config_file()
     method = _wizard_install_method()
-    doctor_command = _wizard_action_command(method, "--monitor-mode scrobble_health --doctor", selected_config, destination)
-    monitor_command = _wizard_action_command(method, "--monitor-mode scrobble_health", selected_config, destination)
+    action = f"--monitor-mode scrobble_health --scrobble-client-id {_wizard_quote_argument(selected_client_id)} --scrobble-redirect-uri {_wizard_quote_argument(selected_redirect_uri)}"
+    doctor_command = _wizard_action_command(method, f"{action} --doctor", selected_config, destination)
+    monitor_command = _wizard_action_command(method, action, selected_config, destination)
     print("\n* Spotify recent-play authorization succeeded")
     print(f"* Updated dotenv: {destination}")
     print("* Saved: SPOTIFY_SCROBBLE_REFRESH_TOKEN")
+    print("* The commands below include the app settings for each run. To omit those options, save SPOTIFY_SCROBBLE_CLIENT_ID and SPOTIFY_SCROBBLE_REDIRECT_URI in the configuration file you use.")
     _wizard_print_command("Check scrobble health setup:", doctor_command)
     _wizard_print_command("Start scrobble health monitoring:", monitor_command)
     return str(destination)
@@ -6068,8 +6142,13 @@ def colorize_help_text(text, epilog=None):
 # repaint the finished help with the rules meant for monitoring output
 class ColoredHelpParser(argparse.ArgumentParser):
     # Returns the help screen with the help palette already applied
-    def format_help(self) -> str:
-        return colorize_help_text(super().format_help(), self.epilog)
+    def format_help(self, formatter: Optional[argparse.HelpFormatter] = None) -> str:
+        # From Python 3.15 print_help passes the formatter it built for the output stream
+        if sys.version_info >= (3, 15):
+            text = super().format_help(formatter)
+        else:
+            text = super().format_help()
+        return colorize_help_text(text, self.epilog)
 
     # Writes one parser message straight to the terminal behind any colouring wrapper
     def _print_message(self, message, file=None) -> None:
@@ -8029,7 +8108,8 @@ def totp_cipher_bytes_are_valid(cipher_bytes: Any) -> bool:
 
 # Builds a pyotp TOTP object from the configured web-player cipher bytes
 def generate_totp():
-    import pyotp
+    # Typed pyotp releases do not re-export TOTP from the package root for pyright
+    from pyotp.totp import TOTP
 
     cipher_bytes = TOTP_SECRET_CIPHER_BYTES
     if not totp_cipher_bytes_are_valid(cipher_bytes):
@@ -8042,7 +8122,7 @@ def generate_totp():
     hex_str = joined.encode().hex()
     secret = base64.b32encode(bytes.fromhex(hex_str)).decode().rstrip("=")
 
-    return pyotp.TOTP(secret, digits=6, interval=30)
+    return TOTP(secret, digits=6, interval=30)
 
 
 # Refreshes the Spotify access token using the sp_dc cookie, tries first with mode "transport" and if needed with "init"
@@ -8501,11 +8581,30 @@ def lastfm_get_recent_scrobbles(username: str, api_key: str, session: Optional[r
     url = "https://ws.audioscrobbler.com/2.0/"
     params = {"method": "user.getRecentTracks", "user": username, "api_key": api_key, "limit": 50, "format": "json"}
     debug_print("HTTP GET", url=url, context="Last.fm recent scrobbles", user=f"{username!r}")
-    response = request_session.get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=FUNCTION_TIMEOUT, verify=VERIFY_SSL)
-    response.raise_for_status()
-    payload = response.json()
+    try:
+        response = request_session.get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=FUNCTION_TIMEOUT, verify=VERIFY_SSL)
+    except req.RequestException as exc:
+        cause = str(exc).replace(api_key, "<redacted>") if api_key else str(exc)
+        raise LastfmRequestError(f"Last.fm request failed: {cause or type(exc).__name__}") from exc
+    status_code = response.status_code if isinstance(response.status_code, int) else None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    # Read before the HTTP status, because Last.fm sends the reason for a 4xx or 5xx answer in the body
     if isinstance(payload, dict) and payload.get("error"):
-        raise RuntimeError(f"Last.fm API error {payload.get('error')}: {payload.get('message', 'unknown error')}")
+        error_value = payload.get("error")
+        error_code = int(error_value) if (isinstance(error_value, int) and not isinstance(error_value, bool)) or (isinstance(error_value, str) and error_value.isdigit()) else None
+        message = payload.get("message")
+        reason = sanitize_terminal_text(message).strip() if isinstance(message, str) else ""
+        raise LastfmRequestError(f"Last.fm API error {error_value}: {reason or 'unknown error'}", error_code, status_code, reason)
+    try:
+        response.raise_for_status()
+    except req.HTTPError:
+        # The URL would carry the API key into the error text, so only the status is kept
+        raise LastfmRequestError(f"Last.fm answered HTTP {status_code}", status_code=status_code) from None
+    if payload is None:
+        raise LastfmRequestError("Last.fm answered with a body that is not JSON", status_code=status_code)
     recent_tracks = payload.get("recenttracks") if isinstance(payload, dict) else None
     tracks = recent_tracks.get("track", []) if isinstance(recent_tracks, dict) else []
     if isinstance(tracks, dict):
@@ -9089,18 +9188,7 @@ def parse_protobuf_message(data):
 # Parses the Protobuf-encoded login request body file (as dumped for example by Proxyman) and returns a tuple:
 # (device_id, system_id, user_uri_id, refresh_token)
 def parse_login_request_body_file(file_path):
-    """
-    {
-      1: {
-           1: "device_id",
-           2: "system_id"
-         },
-      100: {
-           1: "user_uri_id",
-           2: "refresh_token"
-         }
-    }
-    """
+    """Read the login fields documented by build_spotify_auth_protobuf."""
     with open(file_path, "rb") as f:
         data = f.read()
     parsed = parse_protobuf_message(data)
@@ -9242,26 +9330,7 @@ def ua_to_app_version(user_agent: str) -> str:
 
 # Builds the Protobuf client token request body
 def build_clienttoken_request_protobuf(app_version, device_id, system_id, cpu_arch=10, os_build=19045, platform=2, os_major=9, os_minor=9, client_model=34404):
-    """
-        1: 1 (const)
-        2: {
-          1: "app_version"
-          2: "device_id"
-          3: {
-            1: {
-              4: {
-                1: "cpu_arch"
-                3: "os_build"
-                4: "platform"
-                5: "os_major"
-                6: "os_minor"
-                8: "client_model"
-              }
-            }
-            2: "system_id"
-          }
-        }
-    """
+    """Encode the field layout documented by parse_clienttoken_request_body_file."""
 
     leaf = (
         encode_varint((1 << 3) | 0) + encode_varint(cpu_arch) + encode_varint((3 << 3) | 0) + encode_varint(os_build) + encode_varint((4 << 3) | 0) + encode_varint(platform) + encode_varint((5 << 3) | 0) + encode_varint(os_major) + encode_varint((6 << 3) | 0) + encode_varint(os_minor) + encode_varint((8 << 3) | 0) + encode_varint(client_model))
@@ -9655,16 +9724,20 @@ def target_visible_in_other_backend(access_token, user_uri_id) -> Optional[bool]
 
 # Returns the instruction that switches monitoring to the given backend
 def backend_switch_hint(backend: str) -> str:
-    return f"Run with --friend-activity-backend {backend} or save FRIEND_ACTIVITY_BACKEND = \"{backend}\" in the configuration file"
+    return f"Use --friend-activity-backend {backend} on each run or save FRIEND_ACTIVITY_BACKEND = \"{backend}\" in a configuration file you load"
 
 
-# Returns the steps that move monitoring to the given backend: the setting to save in the named config and a ready one-run command
+# Explains how to save the backend choice or repeat it in the monitoring command
 def backend_switch_fix(backend: str, target=None, config_path=None, env_path=None) -> str:
     config = config_path or active_config_path()
-    env = env_path or active_dotenv_path()
-    destination = f"'{Path(config).expanduser().resolve()}'" if config and str(config).casefold() != "none" else "the configuration file"
+    env = env_path if env_path is not None else DOTENV_FILE or None
     command = _wizard_action_command(_wizard_install_method(), f"--friend-activity-backend {backend}", config, env, _wizard_command_targets(target, TARGET_USER_URI_ID)[1])
-    return f"Save FRIEND_ACTIVITY_BACKEND = \"{backend}\" in {destination}\nOr run once with: {command}"
+    setting = f'FRIEND_ACTIVITY_BACKEND = "{backend}"'
+    if config and str(config).casefold() != "none":
+        destination = Path(config).expanduser().resolve()
+        return f"Save {setting} in '{destination}' for future runs.\nOr use this command each time you start monitoring (does not change the configuration file):\n  {command}"
+    notice = "Configuration loading is disabled by --config-file none.\n" if config else ""
+    return f"Use this command each time you start monitoring:\n  {command}\n{notice}To save this choice, create or select a configuration file, set {setting} and load it with --config-file PATH"
 
 
 # Returns the user IDs named in one activity response
@@ -10259,6 +10332,16 @@ def spotify_get_friend_info(friend_activity, uri):
                 info["sp_is_playing"] = friend["isPlaying"]
             return True, info
     return False, {}
+
+
+# Returns the IDs of the users listed in one Friend Activity response
+def activity_friend_ids(friend_activity) -> set[str]:
+    ids: set[str] = set()
+    for friend in friend_activity.get("friends", []):
+        uri = (friend.get("user") or {}).get("uri")
+        if isinstance(uri, str) and uri.startswith("spotify:user:"):
+            ids.add(uri.split("spotify:user:", 1)[1])
+    return ids
 
 
 # Returns True when complete non-placeholder OAuth app credentials are configured
@@ -11174,13 +11257,7 @@ def spotify_win_play_song(sp_track_uri_id, method=SPOTIFY_WINDOWS_PLAYING_METHOD
 
 # Finds one optional config file using the selected default filename
 def _find_config_file(cli_path, default_filename):
-    """
-    Search for an optional config file in:
-      1) CLI-provided path (must exist if given)
-      2) ./{default_filename}
-      3) ~/.{default_filename}
-      4) script-directory/{default_filename}
-    """
+    """Return the first config file, without fallback for a missing explicit path."""
 
     if cli_path:
         p = Path(os.path.expanduser(cli_path))
@@ -11451,7 +11528,7 @@ def runtime_boolean_errors() -> List[str]:
 def runtime_configuration_errors() -> List[str]:
     errors: List[str] = []
     positive_numbers = (("SPOTIFY_LIVE_CHECK_INTERVAL", SPOTIFY_LIVE_CHECK_INTERVAL), ("SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL", SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL), ("SPOTIFY_LIVE_ERROR_INTERVAL", SPOTIFY_LIVE_ERROR_INTERVAL), ("SPOTIFY_LIVE_INACTIVITY_CHECK", SPOTIFY_LIVE_INACTIVITY_CHECK), ("SPOTIFY_CHECK_INTERVAL", SPOTIFY_CHECK_INTERVAL), ("SPOTIFY_ERROR_INTERVAL", SPOTIFY_ERROR_INTERVAL), ("SPOTIFY_INACTIVITY_CHECK", SPOTIFY_INACTIVITY_CHECK), ("SPOTIFY_DISAPPEARED_CHECK_INTERVAL", SPOTIFY_DISAPPEARED_CHECK_INTERVAL), ("SPOTIFY_LIVE_DISAPPEARED_CHECK_INTERVAL", SPOTIFY_LIVE_DISAPPEARED_CHECK_INTERVAL), ("SCROBBLE_HEALTH_CHECK_INTERVAL", SCROBBLE_HEALTH_CHECK_INTERVAL), ("SCROBBLE_HEALTH_DEAD_PERIOD", SCROBBLE_HEALTH_DEAD_PERIOD), ("SCROBBLE_HEALTH_MATCH_WINDOW", SCROBBLE_HEALTH_MATCH_WINDOW), ("SCROBBLE_HEALTH_LOOKBACK", SCROBBLE_HEALTH_LOOKBACK), ("CHECK_INTERNET_TIMEOUT", CHECK_INTERNET_TIMEOUT), ("TOKEN_RETRY_TIMEOUT", TOKEN_RETRY_TIMEOUT))
-    nonnegative_numbers = (("LIVENESS_CHECK_INTERVAL", LIVENESS_CHECK_INTERVAL), ("SCROBBLE_HEALTH_REPEAT_INTERVAL", SCROBBLE_HEALTH_REPEAT_INTERVAL), ("SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE", SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE))
+    nonnegative_numbers = (("LIVENESS_CHECK_INTERVAL", LIVENESS_CHECK_INTERVAL), ("SCROBBLE_HEALTH_REPEAT_INTERVAL", SCROBBLE_HEALTH_REPEAT_INTERVAL), ("SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE", SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE), ("FRIEND_ACTIVITY_GLITCH_HOLD", FRIEND_ACTIVITY_GLITCH_HOLD))
     positive_integers = (("SCROBBLE_HEALTH_MIN_UNMATCHED", SCROBBLE_HEALTH_MIN_UNMATCHED), ("TOKEN_MAX_RETRIES", TOKEN_MAX_RETRIES), ("SPOTIFY_LIVE_DISAPPEARED_COUNTER", SPOTIFY_LIVE_DISAPPEARED_COUNTER))
     for name, value in positive_numbers:
         if not finite_number(value) or value <= 0:
@@ -11924,7 +12001,7 @@ def doctor_check_optional_oauth() -> List[DoctorCheck]:
             advice = make_recovery_advice("spotify.unavailable", "Both Spotify metadata backends are unavailable", recovery_fix_with_guide("Check connectivity and Spotify service availability then run --doctor again with --debug", DOCTOR_GUIDE_URL), True, detail)
             return [make_doctor_check("Metadata", "FAIL", advice.summary, advice.detail, advice)]
         detail = f"Automatic web-player fallback succeeded after the legacy check failed: {legacy_error}"
-        advice = make_recovery_advice("spotify.unavailable", "Legacy OAuth metadata access is unavailable", recovery_fix_with_guide("For a Development Mode app confirm its owner has active Spotify Premium. If Premium is inactive or legacy access remains restricted remove SP_APP_CLIENT_ID and SP_APP_CLIENT_SECRET to use the web-player backend directly or keep them while automatic fallback remains available", OAUTH_GUIDE_URL), False, detail)
+        advice = make_recovery_advice("spotify.unavailable", "Legacy OAuth metadata access is unavailable", recovery_fix_with_guide("For a Personal tier app confirm its owner has active Spotify Premium. If Premium is inactive or legacy access remains restricted remove SP_APP_CLIENT_ID and SP_APP_CLIENT_SECRET to use the web-player backend directly or keep them while automatic fallback remains available", OAUTH_GUIDE_URL), False, detail)
         return [make_doctor_check("Metadata", "WARN", advice.summary, advice.detail, advice)]
 
 
@@ -12134,9 +12211,9 @@ def render_doctor_sections(report: DoctorReport) -> str:
             continue
         lines.extend(("", colorize("section", section)))
         for check in section_checks:
-            lines.append(f"{render_doctor_marker(check.status)} {check.label}")
+            lines.append(f"{render_doctor_marker(check.status)} {sanitize_error_text(check.label)}")
             if check.detail:
-                lines.append(f"  {colorize_links(check.detail)}")
+                lines.append(f"  {colorize_links(sanitize_error_text(check.detail))}")
             rendered_advice = check.advice
             if check.status == "FAIL" and rendered_advice is None:
                 rendered_advice = classify_recovery_error()
@@ -12144,7 +12221,7 @@ def render_doctor_sections(report: DoctorReport) -> str:
                 # The fix carries its own guide line, so each line is indented and styled on its own rather
                 # than leaving one colour sequence open across the newline
                 lines.extend(f"  {colorize_fix_line(advice_line)}" for advice_line in f"To fix: {rendered_advice.fix}".splitlines())
-    return sanitize_error_text("\n".join(lines))
+    return "\n".join(lines)
 
 
 # Renders the one sentence that says whether the setup is usable and where to read more
@@ -12444,16 +12521,54 @@ def _wizard_action_command(method: str, action: str, config_path, env_path, targ
     return " ".join(parts)
 
 
-def _wizard_print_monitor_after_doctor(config_path, env_path, target: Optional[str] = None, saved_target: Optional[str] = None, doctor_exit: int = 0) -> None:
+# Rebuilds explicit monitoring options while replacing private values with named placeholders
+def doctor_monitoring_overrides(args: argparse.Namespace) -> Tuple[str, bool]:
+    parts = []
+    value_names = ("friend_activity_backend", "token_source", "login_request_body_file", "clienttoken_request_body_file", "webhook_provider", "check_interval", "active_check_interval", "offline_timer", "disappeared_timer", "scrobble_check_interval", "scrobble_dead_period", "scrobble_min_unmatched", "scrobble_match_window", "scrobble_lookback", "scrobble_repeat_interval", "csv_file", "monitor_list", "flag_file", "scrobble_state_file", "user_agent", "file_suffix", "truncate")
+    for name in value_names:
+        value = getattr(args, name, None)
+        if value is not None:
+            option = "--" + name.replace("_", "-")
+            # An equals sign keeps a value beginning with a dash from being parsed as another option
+            if str(value).startswith("-"):
+                parts.append(f"{option}={_wizard_quote_argument(value)}")
+            else:
+                parts.extend((option, _wizard_quote_argument(value)))
+    if getattr(args, "monitor_mode", None) == "friend_activity":
+        parts.extend(("--monitor-mode", "friend_activity"))
+    enabled_names = ("notify_active", "notify_inactive", "notify_track", "notify_song_changes", "notify_loop", "webhook_active", "webhook_inactive", "webhook_track", "webhook_song_changes", "webhook_loop", "track_in_spotify", "disable_logging", "no_color", "compact_view")
+    for name in enabled_names:
+        if getattr(args, name, None):
+            parts.append("--" + name.replace("_", "-"))
+    switches = (("notify_errors", "", "--no-error-notify"), ("notify_scrobble_health", "--notify-scrobble-health", "--no-scrobble-health-notify"), ("webhook_enabled", "--webhook", "--no-webhook"), ("webhook_errors", "--webhook-errors", "--no-webhook-error-notify"), ("webhook_scrobble_health", "--webhook-scrobble-health", "--no-webhook-scrobble-health-notify"), ("debug_mode", "--debug", ""), ("verbose_mode", "--verbose", ""))
+    for name, enabled, disabled in switches:
+        value = getattr(args, name, None)
+        option = enabled if value else disabled
+        if value is not None and option:
+            parts.append(option)
+    private_options = (("spotify_dc_cookie", "--spotify-dc-cookie", "SP_DC_COOKIE"), ("oauth_app_creds", "--oauth-app-creds", "SP_APP_CLIENT_ID:SP_APP_CLIENT_SECRET"), ("webhook_url", "--webhook-url", "WEBHOOK_URL"))
+    has_private_values = False
+    for name, option, placeholder in private_options:
+        if getattr(args, name, None) is not None:
+            parts.extend((option, placeholder))
+            has_private_values = True
+    return " ".join(parts), has_private_values
+
+
+# Prints the monitoring command with the settings selected for Doctor
+def _wizard_print_monitor_after_doctor(config_path, env_path, target: Optional[str] = None, saved_target: Optional[str] = None, doctor_exit: int = 0, cli_args: Optional[argparse.Namespace] = None) -> None:
     method = _wizard_install_method()
-    command = _wizard_action_command(method, "", config_path, env_path, _wizard_command_targets(target, saved_target)[1])
+    action, private_values = doctor_monitoring_overrides(cli_args) if cli_args is not None else ("", False)
+    command = _wizard_action_command(method, action, config_path, env_path, _wizard_command_targets(target, saved_target)[1])
     print(colorize('header', "\nNext steps\n"))
     _wizard_print_command("After Doctor passes, start monitoring:" if doctor_exit else "Start monitoring:", command)
+    if private_values:
+        print("Replace the uppercase credential placeholders before running. Doctor does not repeat private command-line values.\n")
     print(f"Guide: {colorize('link', QUICK_START_GUIDE_URL)}")
 
 
 # Prints the install-aware scrobble health command after a successful Doctor run
-def _wizard_print_scrobble_health_monitor_after_doctor(config_path, env_path, username: Optional[str] = None, client_id: Optional[str] = None, redirect_uri: Optional[str] = None, include_api_key_placeholder: bool = False, include_refresh_token_placeholder: bool = False, doctor_exit: int = 0) -> None:
+def _wizard_print_scrobble_health_monitor_after_doctor(config_path, env_path, username: Optional[str] = None, client_id: Optional[str] = None, redirect_uri: Optional[str] = None, include_api_key_placeholder: bool = False, include_refresh_token_placeholder: bool = False, doctor_exit: int = 0, cli_args: Optional[argparse.Namespace] = None) -> None:
     method = _wizard_install_method()
     action = "--monitor-mode scrobble_health"
     if username:
@@ -12466,10 +12581,13 @@ def _wizard_print_scrobble_health_monitor_after_doctor(config_path, env_path, us
         action += " --lastfm-api-key LASTFM_API_KEY"
     if include_refresh_token_placeholder:
         action += " --scrobble-refresh-token SPOTIFY_SCROBBLE_REFRESH_TOKEN"
+    overrides, private_values = doctor_monitoring_overrides(cli_args) if cli_args is not None else ("", False)
+    if overrides:
+        action += f" {overrides}"
     command = _wizard_action_command(method, action, config_path, env_path)
     print(colorize('header', "\nNext steps\n"))
     _wizard_print_command("After Doctor passes, start scrobble health monitoring:" if doctor_exit else "Start scrobble health monitoring:", command)
-    if include_api_key_placeholder or include_refresh_token_placeholder:
+    if include_api_key_placeholder or include_refresh_token_placeholder or private_values:
         print("Replace the uppercase credential placeholders before running. Doctor does not repeat private command-line values.\n")
     print(f"Guide: {colorize('link', QUICK_START_GUIDE_URL)}")
 
@@ -12566,7 +12684,8 @@ def _build_help_epilog() -> str:
             ("Start Spotify-to-Last.fm monitoring", f"{prefix} --monitor-mode scrobble_health"),
         )),
     )
-    return _render_help_examples(groups, QUICK_START_GUIDE_URL)
+    notice = "Setting options apply to the current run and do not update the configuration file.\nInclude them on each run or save the settings through --setup or in a configuration file.\n\n"
+    return notice + _render_help_examples(groups, QUICK_START_GUIDE_URL)
 
 
 # Lists browsers supported by the setup wizard in the active environment
@@ -13675,7 +13794,7 @@ def _wizard_collect_target_section(state: WizardSetupState, initial_target: Opti
     state.target = _wizard_target(initial_target or state.target or None)
     # A declined target ends the section, so nothing asks about persisting a target that does not exist
     if not state.target:
-        print("  No target selected. Nothing can be monitored until one is set. Run --setup again or pass the target on the command line.")
+        print("  No target selected. Run --setup again to save a target or pass the target on the command line each time you start monitoring.")
         state.config_values["TARGET_USER_URI_ID"] = ""
         return
     state.persist_target = _wizard_ask_yes_no("Persist this target in the generated config?", default=state.persist_target)
@@ -13933,6 +14052,7 @@ def _wizard_collect_scrobble_health_auth_section(state: ScrobbleHealthSetupState
     existing_api_key = _wizard_existing_secret("LASTFM_API_KEY", state.env_path, secret_updates=state.secret_updates)
     if not existing_api_key or _wizard_ask_yes_no("Replace the existing Last.fm API key?", default=False):
         print(colorize_links(f"\nCreate or view your Last.fm API account: {LASTFM_API_ACCOUNTS_URL}"))
+        print(f"{LASTFM_PRO_NOTICE}.")
         api_key = _wizard_ask_secret("Last.fm API key")
         while not api_key and _wizard_offer_retry("Last.fm API key", "Scrobble health checks stay off until one is set"):
             api_key = _wizard_ask_secret("Last.fm API key")
@@ -14543,10 +14663,15 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
     live_last_sample = None
     live_replay = None
     live_restart_ts = None
+    # Whether the last playback command left the local Spotify client paused, so inactivity does not pause it a second time
+    local_playback_paused = False
     # Check time of the last response listing the target, when a confirmed absence began and whether its long-absence advice was printed
     visible_last_at = 0
     invisible_since = 0
     absence_advice_shown = False
+    # Other friends in the last response listing the target, and whether the current absence was held as a feed glitch
+    friends_seen_with_target: set[str] = set()
+    glitch_hold_noticed = False
     # Length and count of confirmed absences during the open session
     invisible_seconds = 0
     invisible_periods = 0
@@ -14708,6 +14833,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
         if sp_found:
             user_not_found = False
             visible_last_at = int(time.time())
+            friends_seen_with_target = activity_friend_ids(sp_friends) - {user_uri_id}
 
             sp_track_uri = sp_data["sp_track_uri"]
             sp_track_uri_id = sp_data["sp_track_uri_id"]
@@ -15127,12 +15253,19 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                     # The target left the activity response, which the live feed does during a private session and both backends do after a sharing or follow change
                     disappeared_counter += 1
                     if disappeared_counter == 1:
+                        glitch_hold_noticed = False
                         verbose_notice(f"Target {user_uri_id} was absent from one activity response. Waiting for confirmation before reporting disappearance")
-                    if disappeared_counter < activity_disappeared_counter():
+                    now = int(time.time())
+                    # Other friends leaving with the target point to a Spotify glitch rather than a private session or a sharing change
+                    friends_missing = len(friends_seen_with_target - activity_friend_ids(sp_friends)) if user_not_found is False else 0
+                    glitch_hold = friends_missing >= FRIEND_ACTIVITY_GLITCH_MIN_MISSING and now - visible_last_at < FRIEND_ACTIVITY_GLITCH_HOLD
+                    if disappeared_counter < activity_disappeared_counter() or glitch_hold:
+                        if glitch_hold and not glitch_hold_noticed and disappeared_counter >= activity_disappeared_counter():
+                            glitch_hold_noticed = True
+                            verbose_notice(f"Target {user_uri_id} and {friends_missing} other friends are missing from the activity response, which points to a Spotify glitch. Holding the disappearance report for up to {display_time(FRIEND_ACTIVITY_GLITCH_HOLD)} after the target was last seen")
                         debug_monitor_check_timing(check_count, user_uri_id, check_started_at, check_interval)
                         time.sleep(check_interval)
                         continue
-                    now = int(time.time())
                     if user_not_found is False:
                         invisible_since = visible_last_at or now
                         absence_advice_shown = False
@@ -15214,6 +15347,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             send_notification_channels("active", m_subject, m_body, m_body_html, ACTIVE_NOTIFICATION)
                         print_cur_ts("Timestamp:\t\t\t")
                     visible_last_at = int(time.time())
+                    friends_seen_with_target = activity_friend_ids(sp_friends) - {user_uri_id}
 
                 user_not_found = False
                 sp_ts = sp_data["sp_ts"]
@@ -15309,6 +15443,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             spotify_win_play_song(sp_track_uri_id)
                         else:                                   # Linux variants
                             spotify_linux_play_song(sp_track_uri_id)
+                        local_playback_paused = False
 
                     if is_playlist:
                         if JMK_MODE:
@@ -15366,6 +15501,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                     spotify_macos_play_pause("play")
                                 elif platform.system() != 'Windows':
                                     spotify_linux_play_pause("play")
+                                local_playback_paused = False
                         played_for_m_body = ""
                         played_for_m_body_html = ""
                         if not resumed_live_session:
@@ -15833,6 +15969,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                     spotify_macos_play_pause(action)
                                 elif platform.system() != 'Windows':
                                     spotify_linux_play_pause(action)
+                                local_playback_paused = action == "pause"
                     # Friend got inactive
                     last_activity_at = live_activity_seen_at if live_activity else sp_ts
                     if (cur_ts - last_activity_at) > activity_inactivity_check() and sp_active_ts_start > 0:
@@ -15929,6 +16066,10 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                     if SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE > 0:
                                         time.sleep(SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE)
                                         spotify_linux_play_pause("pause")
+                                local_playback_paused = SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE > 0
+                            # The pause event already paused the client, so another pause would only stop music started locally since then
+                            elif local_playback_paused:
+                                debug_print("Spotify pause on inactivity", outcome="skipped", reason="already paused when the user paused")
                             else:
                                 if platform.system() == 'Darwin':       # macOS
                                     spotify_macos_play_pause("pause")
@@ -15936,6 +16077,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                     pass
                                 else:                                   # Linux variants
                                     spotify_linux_play_pause("pause")
+                                local_playback_paused = True
                         if INACTIVE_NOTIFICATION or webhook_event_enabled("inactive"):
                             # Format recently listened songs list for email (skip if only 1 song)
                             recent_songs_mbody = ""
@@ -16013,7 +16155,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                     if recovery_hint_tracker.should_render(not_found_advice):
                         print(f"To fix: {not_found_advice.fix}")
                 else:
-                    print(f"User '{spotify_user_label(user_uri_id, sp_accessToken)}' not found - make sure your friend is followed and has activity sharing enabled. Retrying in {display_time(activity_disappeared_interval())} intervals")
+                    print(f"User '{spotify_user_label(user_uri_id, sp_accessToken)}' not found in the {FRIEND_ACTIVITY_BACKEND} backend. Retrying in {display_time(activity_disappeared_interval())} intervals")
                     other_backend = other_activity_backend()
                     if target_visible_in_other_backend(sp_accessToken, user_uri_id):
                         print(f"The target is visible through the {other_backend} backend. {backend_switch_hint(other_backend)}")
@@ -17328,7 +17470,7 @@ def main():
 
     if args.authorize_scrobble_health:
         try:
-            run_authorize_scrobble_health(SPOTIFY_SCROBBLE_CLIENT_ID, SPOTIFY_SCROBBLE_REDIRECT_URI, env_file=env_path or DOTENV_FILE or None, config_path=cfg_path or CLI_CONFIG_PATH)
+            run_authorize_scrobble_health(SPOTIFY_SCROBBLE_CLIENT_ID, SPOTIFY_SCROBBLE_REDIRECT_URI, env_file=env_path or DOTENV_FILE or None, config_path=cfg_path or active_config_path())
         except (BrowserCookieImportError, SpotifyScrobbleAuthorizationError, OSError, req.RequestException) as exc:
             print_recovery_error(exc, "authorize_scrobble_health")
             sys.exit(1)
@@ -17344,9 +17486,9 @@ def main():
             doctor_target = args.user_id if args.user_id is not None else TARGET_USER_URI_ID
             doctor_exit = run_doctor(doctor_target, doctor_config, env_path, doctor_startup_checks)
         if scrobble_health_mode:
-            _wizard_print_scrobble_health_monitor_after_doctor(command_config, command_env, args.lastfm_username, args.scrobble_client_id, args.scrobble_redirect_uri, args.lastfm_api_key is not None, args.scrobble_refresh_token is not None, doctor_exit=doctor_exit)
+            _wizard_print_scrobble_health_monitor_after_doctor(command_config, command_env, args.lastfm_username, args.scrobble_client_id, args.scrobble_redirect_uri, args.lastfm_api_key is not None, args.scrobble_refresh_token is not None, doctor_exit=doctor_exit, cli_args=args)
         else:
-            _wizard_print_monitor_after_doctor(command_config, command_env, args.user_id, TARGET_USER_URI_ID, doctor_exit=doctor_exit)
+            _wizard_print_monitor_after_doctor(command_config, command_env, args.user_id, TARGET_USER_URI_ID, doctor_exit=doctor_exit, cli_args=args)
         sys.exit(doctor_exit)
 
     LIVENESS_REMINDER_SECONDS = LIVENESS_CHECK_INTERVAL if LIVENESS_CHECK_INTERVAL > 0 else 0
@@ -17629,7 +17771,7 @@ def main():
     try:
         TRUNCATE_CHARS = resolve_truncate_chars(args.truncate, TRUNCATE_CHARS, DISABLE_LOGGING)
     except OSError as e:
-        print_recovery_error(RecoveryError(make_recovery_advice("config.invalid", f"Cannot determine the terminal screen width: {e}", recovery_fix_with_guide("Pass a fixed width with --truncate <chars>, since the terminal size cannot be detected here", TERMINAL_GUIDE_URL), False)))
+        print_recovery_error(RecoveryError(make_recovery_advice("config.invalid", f"Cannot determine the terminal screen width: {e}", recovery_fix_with_guide("Set TRUNCATE_CHARS to a fixed width in a configuration file you load or include --truncate <chars> on each run", TERMINAL_GUIDE_URL), False)))
         sys.exit(1)
 
     if not DISABLE_LOGGING:

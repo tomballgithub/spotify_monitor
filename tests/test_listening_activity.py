@@ -409,7 +409,7 @@ def test_list_friends_compares_both_backends(monkeypatch, capsys):
     feed = monitor.spotify_normalize_listening_activity({"entities": [feed_entity(), feed_entity(user="spotify:user:live-only")]})
     monitor.print_other_backend_friends(feed, "token")
     output = capsys.readouterr().out
-    assert output == '* 1 user visible only through the buddylist backend: legacy-only\n* Run with --friend-activity-backend buddylist or save FRIEND_ACTIVITY_BACKEND = "buddylist" in the configuration file to monitor them\n* 1 user visible only through the listening_activity backend: live-only\n'
+    assert output == '* 1 user visible only through the buddylist backend: legacy-only\n* Use --friend-activity-backend buddylist on each run or save FRIEND_ACTIVITY_BACKEND = "buddylist" in a configuration file you load to monitor them\n* 1 user visible only through the listening_activity backend: live-only\n'
     monitor.print_other_backend_friends(monitor.spotify_normalize_listening_activity({"entities": [feed_entity(), feed_entity(user="spotify:user:legacy-only")]}), "token")
     assert capsys.readouterr().out == "* The buddylist backend lists the same users\n"
     monkeypatch.setattr(monitor, "spotify_get_friends_json", Mock(side_effect=RuntimeError("HTTP 500")))
@@ -484,7 +484,8 @@ def run_live_snapshots(monkeypatch, harness, snapshots, csv_file_name="", track_
     monkeypatch.setattr(monitor, "spotify_get_track_info", track_info)
     monkeypatch.setattr(monitor, "spotify_activity_metadata", lambda kind, uri, token: "Friend")
     # A None snapshot stands for a response without the target, as the feed answers during a private session. An exception stands for a failed check
-    payloads = [snapshot if isinstance(snapshot, Exception) else monitor.spotify_normalize_listening_activity({"entities": [snapshot] if snapshot is not None else []}) for snapshot in snapshots]
+    # A list snapshot is one response with several users
+    payloads = [snapshot if isinstance(snapshot, Exception) else monitor.spotify_normalize_listening_activity({"entities": snapshot if isinstance(snapshot, list) else [snapshot] if snapshot is not None else []}) for snapshot in snapshots]
     monkeypatch.setattr(monitor, "spotify_get_friends_json", Mock(side_effect=payloads))
     harness.stop_after = len(snapshots) - 1
     with pytest.raises(LoopStopped):
@@ -1306,6 +1307,51 @@ def test_live_resume_with_a_different_track_reports_resume_first(loop_environmen
     assert [call.args[0] for call in control.call_args_list] == ["pause", "play"]
 
 
+# Inactivity after a live pause leaves the local client alone, so music started locally after the pause keeps playing
+@pytest.mark.parametrize("system,function", [("Darwin", "spotify_macos_play_pause"), ("Linux", "spotify_linux_play_pause")])
+def test_live_inactivity_after_a_pause_does_not_pause_again(loop_environment, monkeypatch, capsys, system, function):
+    monkeypatch.setattr(monitor, "TRACK_SONGS", True)
+    monkeypatch.setattr(monitor.platform, "system", lambda: system)
+    for name in ("spotify_macos_play_song", "spotify_linux_play_song"):
+        monkeypatch.setattr(monitor, name, Mock())
+    control = Mock()
+    monkeypatch.setattr(monitor, function, control)
+    now = loop_environment.now
+    run_live_snapshots(monkeypatch, loop_environment, [feed_entity(now), feed_entity(now)] + [feed_entity(now, playing=False)] * 4)
+    assert capsys.readouterr().out.count("Friend got INACTIVE") == 1
+    assert [call.args[0] for call in control.call_args_list] == ["pause"]
+
+
+# A resume clears the earlier pause, so only the last pause before inactivity counts
+def test_live_inactivity_after_pause_resume_pause_does_not_pause_again(loop_environment, monkeypatch, capsys):
+    monkeypatch.setattr(monitor, "TRACK_SONGS", True)
+    monkeypatch.setattr(monitor.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(monitor, "spotify_macos_play_song", Mock())
+    control = Mock()
+    monkeypatch.setattr(monitor, "spotify_macos_play_pause", control)
+    now = loop_environment.now
+    run_live_snapshots(monkeypatch, loop_environment, [feed_entity(now), feed_entity(now), feed_entity(now, playing=False), feed_entity(now)] + [feed_entity(now, playing=False)] * 4)
+    assert capsys.readouterr().out.count("Friend got INACTIVE") == 1
+    assert [call.args[0] for call in control.call_args_list] == ["pause", "play", "pause"]
+
+
+# A configured finishing track still plays on inactivity after a live pause and is paused after its delay
+def test_live_inactivity_after_a_pause_still_plays_the_finishing_track(loop_environment, monkeypatch):
+    monkeypatch.setattr(monitor, "TRACK_SONGS", True)
+    monkeypatch.setattr(monitor.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(monitor, "SP_USER_GOT_OFFLINE_TRACK_ID", "finishingtrack")
+    monkeypatch.setattr(monitor, "SP_USER_GOT_OFFLINE_DELAY_BEFORE_PAUSE", 5)
+    start = Mock()
+    monkeypatch.setattr(monitor, "spotify_macos_play_song", start)
+    control = Mock()
+    monkeypatch.setattr(monitor, "spotify_macos_play_pause", control)
+    now = loop_environment.now
+    # The finishing track delay is one more sleep, so one more snapshot keeps the run going until the loop waits again
+    run_live_snapshots(monkeypatch, loop_environment, [feed_entity(now), feed_entity(now)] + [feed_entity(now, playing=False)] * 5)
+    assert [call.args[0] for call in start.call_args_list] == [TRACK_URI.split(":")[-1], "finishingtrack"]
+    assert [call.args[0] for call in control.call_args_list] == ["pause", "pause"]
+
+
 # The live backend polls at the active interval while a session is open and at the offline interval otherwise
 def test_live_polling_follows_the_session_state(loop_environment, monkeypatch):
     monkeypatch.setattr(monitor, "SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL", 10)
@@ -1506,6 +1552,69 @@ def test_live_long_absence_prints_the_follow_advice_once(loop_environment, monke
     assert "has not been visible for 8 hours, 1 minute, longer than a private session lasts\nTo fix: Follow this profile" in output
     assert "A private session hides the target until it ends" in output
     assert output.count("To fix:") == 1
+
+
+# Builds one feed response with the target and two other friends, leaving out the given users
+def feed_with_friends(now, missing=()):
+    users = {"target": feed_entity(now), "first": feed_entity(now, user="spotify:user:first-friend"), "second": feed_entity(now, user="spotify:user:second-friend")}
+    return [entity for name, entity in users.items() if name not in missing]
+
+
+# Selects the glitch hold settings and records the visibility notifications
+def glitch_hold_environment(monkeypatch, hold=300):
+    monkeypatch.setattr(monitor, "SPOTIFY_LIVE_DISAPPEARED_COUNTER", 2)
+    monkeypatch.setattr(monitor, "FRIEND_ACTIVITY_GLITCH_HOLD", hold)
+    monkeypatch.setattr(monitor, "INACTIVE_NOTIFICATION", True)
+    monkeypatch.setattr(monitor, "ACTIVE_NOTIFICATION", True)
+    monkeypatch.setattr(monitor, "is_user_removed", lambda *arguments, **keywords: False)
+    delivery = Mock(return_value=(False, False))
+    monkeypatch.setattr(monitor, "send_notification_channels", delivery)
+    return delivery
+
+
+# Friends leaving with the target hold the report, which never comes when they all return in time
+def test_live_feed_glitch_holds_the_disappearance_report(loop_environment, monkeypatch, capsys):
+    monkeypatch.setattr(monitor, "VERBOSE_MODE", True)
+    delivery = glitch_hold_environment(monkeypatch)
+    now = loop_environment.now
+    gone = feed_with_friends(now, missing=("target", "first", "second"))
+    run_live_snapshots(monkeypatch, loop_environment, [feed_with_friends(now)] * 2 + [gone] * 4 + [feed_with_friends(now)] * 2)
+
+    output = capsys.readouterr().out
+    assert "no longer visible" not in output
+    assert "visible again" not in output
+    assert output.count("Target watched-user and 2 other friends are missing from the activity response, which points to a Spotify glitch. Holding the disappearance report for up to 5 minutes after the target was last seen") == 1
+    assert "Target visibility recovered before disappearance was confirmed" in output
+    assert [call.args[0] for call in delivery.call_args_list] == ["active"]
+
+
+# A target that leaves alone, or with only one other friend, is reported after the usual checks
+@pytest.mark.parametrize("missing", [("target",), ("target", "first")])
+def test_live_absence_without_a_feed_glitch_is_reported_at_once(loop_environment, monkeypatch, capsys, missing):
+    delivery = glitch_hold_environment(monkeypatch)
+    now = loop_environment.now
+    run_live_snapshots(monkeypatch, loop_environment, [feed_with_friends(now)] * 2 + [feed_with_friends(now, missing=missing)] * 2)
+
+    output = capsys.readouterr().out
+    assert output.count("is no longer visible in listening activity") == 1
+    assert [call.args[0] for call in delivery.call_args_list] == ["active", "inactive"]
+
+
+# The hold ends once the other friends return or the hold time passes, and the report keeps the last seen time
+@pytest.mark.parametrize("hold,later", [(300, "others_back"), (90, "still_gone"), (0, "still_gone")])
+def test_live_feed_glitch_hold_ends_and_reports_the_last_seen_time(loop_environment, monkeypatch, capsys, hold, later):
+    delivery = glitch_hold_environment(monkeypatch, hold)
+    now = loop_environment.now
+    gone = feed_with_friends(now, missing=("target", "first", "second"))
+    after = feed_with_friends(now, missing=("target",)) if later == "others_back" else gone
+    run_live_snapshots(monkeypatch, loop_environment, [feed_with_friends(now)] * 2 + [gone] * 2 + [after] * 2)
+
+    output = capsys.readouterr().out
+    assert output.count("is no longer visible in listening activity") == 1
+    assert [call.args[0] for call in delivery.call_args_list] == ["active", "inactive"]
+    assert f"Last seen: {monitor.get_date_from_ts(int(now))}\n" in delivery.call_args_list[1].args[2]
+    # The report switches the loop to the longer disappeared interval, so its first use marks the reporting check
+    assert loop_environment.sleeps.index(monitor.SPOTIFY_LIVE_DISAPPEARED_CHECK_INTERVAL) == (2 if hold == 0 else 3)
 
 
 # Spotify announces a finishing track a moment before its end, so a finish followed by another track is one complete play and no repeat

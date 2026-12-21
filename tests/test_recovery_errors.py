@@ -23,7 +23,7 @@ def make_http_error(status_code):
 
 # Verifies the published recovery category set remains stable
 def test_recovery_codes_are_stable():
-    assert monitor.RECOVERY_CODES == frozenset({"config.missing", "config.invalid", "config.insecure", "dependency.missing", "secret.missing", "secret.entry", "auth.cookie_invalid", "auth.client_invalid", "auth.rejected", "auth.scrobble_expired", "network.unavailable", "network.timeout", "spotify.rate_limited", "spotify.quota_exceeded", "spotify.unavailable", "target.invalid", "target.not_found", "target.not_visible", "smtp.invalid", "smtp.authentication", "smtp.connection", "webhook.invalid", "webhook.rejected", "webhook.rate_limited", "webhook.connection", "file.unreadable", "file.unwritable", "file.exists", "resource.exhausted", "unknown"})
+    assert monitor.RECOVERY_CODES == frozenset({"config.missing", "config.invalid", "config.insecure", "dependency.missing", "secret.missing", "secret.entry", "auth.cookie_invalid", "auth.client_invalid", "auth.rejected", "auth.scrobble_expired", "auth.api_key_invalid", "network.unavailable", "network.timeout", "spotify.rate_limited", "spotify.quota_exceeded", "spotify.unavailable", "lastfm.pro_required", "lastfm.rate_limited", "lastfm.unavailable", "target.invalid", "target.not_found", "target.not_visible", "smtp.invalid", "smtp.authentication", "smtp.connection", "webhook.invalid", "webhook.rejected", "webhook.rate_limited", "webhook.connection", "file.unreadable", "file.unwritable", "file.exists", "resource.exhausted", "unknown"})
 
 
 # Verifies a local file descriptor limit is reported as itself rather than as a failure of the call that hit it
@@ -55,7 +55,7 @@ def test_http_status_classification_is_context_sensitive(status, context, code):
     assert monitor.classify_recovery_error(make_http_error(status), context).code == code
 
 
-# Verifies restricted legacy metadata points Development Mode app owners to Premium first
+# Verifies restricted legacy metadata points Personal tier app owners to Premium first
 def test_legacy_metadata_recovery_mentions_app_owner_premium():
     advice = monitor.classify_recovery_error(make_http_error(403), "metadata")
     assert "owner has active Spotify Premium" in advice.fix
@@ -114,6 +114,32 @@ def test_tls_failure_has_safe_recovery():
 @pytest.mark.parametrize("context,code", [("target_missing", "target.invalid"), ("target_invalid", "target.invalid"), ("target_not_visible", "target.not_visible")])
 def test_target_recovery_categories(context, code):
     assert monitor.classify_recovery_error(context=context).code == code
+
+
+@pytest.mark.parametrize("backend,context,settings,options", [
+    ("listening_activity", "runtime", ("SPOTIFY_LIVE_CHECK_INTERVAL", "SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL"), ("--check-interval SECONDS", "--active-check-interval SECONDS")),
+    ("buddylist", "runtime", ("SPOTIFY_CHECK_INTERVAL",), ("--check-interval SECONDS",)),
+    ("listening_activity", "scrobble_health", ("SCROBBLE_HEALTH_CHECK_INTERVAL",), ("--scrobble-check-interval SECONDS",)),
+])
+# Names saved polling settings and repeated options in rate-limit advice across console and alert formats
+def test_rate_limit_advice_explains_saved_and_repeated_settings(monkeypatch, backend, context, settings, options):
+    monkeypatch.setattr(monitor, "FRIEND_ACTIVITY_BACKEND", backend)
+    advice = monitor.classify_recovery_error(make_http_error(429), context)
+    for text in (monitor.render_recovery_advice(advice), monitor.recovery_alert_body(advice, 60), monitor.recovery_alert_body_html(advice, 60)):
+        for setting in settings:
+            assert setting in text
+        for option in options:
+            assert option in text
+        assert "in a configuration file you load and restart" in text
+        assert "include those options on each run" in text
+    if backend == "buddylist":
+        assert "SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL" not in advice.fix
+
+
+# Explains that a positional target must be repeated unless saved in a selected configuration
+def test_missing_target_advice_explains_persistence():
+    fix = monitor.classify_recovery_error(context="target_missing").fix
+    assert "on each run or save TARGET_USER_URI_ID in a configuration file you load" in fix
 
 
 # Verifies target visibility guidance includes a directly usable profile link when the ID is known

@@ -1,3 +1,7 @@
+---
+description: "Fix spotify_monitor problems with the Doctor preflight check, connection errors, too many open files, terminal colours and invalid saved settings."
+---
+
 # Troubleshooting
 
 Examples on this page use the PyPI command `spotify_monitor`. If you chose another installation, replace that command with the matching [command prefix](usage.md#command-format-by-installation-method). The setup wizard and `--help` also print commands for the detected installation.
@@ -30,13 +34,15 @@ Doctor checks email login and webhook settings without sending messages. It does
 
 If Spotify Desktop and `--list-friends` show different users, check the target's activity-sharing permissions. The number of people allowed to view your activity describes who can see you, not whose activity you can see. The feed lists up to 100 users. With the legacy `buddylist` backend the list can differ further, because a user who shares listening activity with selected people only disappears from that endpoint for good. Following is not required when the target shares listening activity with selected people that include the monitoring account. Doctor reports whether the monitoring account follows an invisible target. The **Friend Activity backend** row in Doctor names the source in use. `--list-friends` ends with the users only one backend lists and the command that switches to it. See [Friend Activity Backend](configuration.md#friend-activity-backend).
 
-If a friend you monitored before version 3.4 is now reported as not visible, run `--doctor TARGET`. When the legacy endpoint still lists the friend, setup offers to switch to it. Doctor and the monitoring start say so and print the switch command. Such a friend has usually also disappeared from the Spotify desktop client while the old endpoint keeps updating. Run with `--friend-activity-backend buddylist` or save `FRIEND_ACTIVITY_BACKEND = "buddylist"` to keep monitoring them. See [Legacy Backend](configuration.md#legacy-backend).
+If a friend you monitored before version 3.4 is now reported as not visible, run `--doctor TARGET`. When the legacy endpoint still lists the friend, setup offers to switch to it and save the choice. Doctor and the monitoring start explain how to select that backend. Such a friend has usually also disappeared from the Spotify desktop client while the old endpoint keeps updating. Include `--friend-activity-backend buddylist` on each run or save `FRIEND_ACTIVITY_BACKEND = "buddylist"` in the configuration file you use. The command-line option does not update that file. With `--config-file none`, select a configuration file before relying on a saved choice. See [Legacy Backend](configuration.md#legacy-backend).
 
-If monitoring reports `is no longer visible in listening activity` while the user is listening, the user most likely started a private session. The tool reports when the user is visible again and how long that took. After six hours away it prints the follow and sharing advice, since a private session ends sooner.
+If monitoring reports `is no longer visible in listening activity` while the user is listening, the user most likely started a private session. The tool reports when the user is visible again and how long that took. After six hours away it prints the follow and sharing advice, since a private session ends sooner. If the user is visible again a minute or two later, Spotify probably dropped the user from the feed for a moment. When other friends disappear at the same time the tool holds the report, see [Friend Activity Backend](configuration.md#friend-activity-backend).
+
+If monitoring reports `PAUSED` and then `INACTIVE` while the user is still listening, the user is probably playing a podcast or audiobook. The live feed shows the last music track as paused during such playback, see [Friend Activity Backend](configuration.md#friend-activity-backend).
 
 In an interactive terminal, Doctor offers a delivery test for each ready notification channel. Each test sends one real message only if you answer Yes. The default is No. Ctrl+C ends the run. Delivery tests are not offered in noninteractive runs.
 
-The **Next steps** block gives the monitoring command with your target and selected file paths. Resolve failing checks before starting.
+The **Next steps** block gives the monitoring command with your target, selected file paths and explicit monitoring options, including the backend, timers and notification switches. Private command-line values appear as uppercase placeholders to replace before running. These options must remain in later commands unless you save the settings. Resolve failing checks before starting.
 
 Warnings do not make the command fail. Doctor returns a nonzero exit status if a check or approved delivery test fails, so scripts can detect the failure. Run it without a target to check authentication or pass a target to check one specific user:
 
@@ -67,9 +73,9 @@ If focused Doctor reports missing, expired or revoked Spotify recent-play author
 spotify_monitor --authorize-scrobble-health
 ```
 
-The command shows the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), the exact redirect URI plus Spotify's [app creation](https://developer.spotify.com/documentation/web-api/concepts/apps) and [PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow) guides. Confirm that the app owner has Premium, Web API is selected and the redirect URI matches exactly. If the Spotify account being authorized is not the app owner, add it under User Management.
+The command shows the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), the exact redirect URI plus Spotify's [app creation](https://developer.spotify.com/personal/documentation/web-api/concepts/apps) and [PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow) guides. Confirm that the app owner has Premium, Web API is selected and the redirect URI matches exactly. If the Spotify account being authorized is not the app owner, add it under User Management.
 
-If Spotify reports `QUOTA_EXCEEDED`, the user-owned app has exhausted its Development Mode request quota. Spotify Monitor reports **Check failed**, preserves earlier scrobble alert history, waits for its normal operational retry interval and alerts only once the failure has lasted five minutes. It does not block for the full long `Retry-After` value. Increase `--scrobble-check-interval` if the response repeats and see Spotify's [quota modes guide](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
+If Spotify reports `QUOTA_EXCEEDED`, the user-owned app has exhausted its Personal tier request quota. Spotify Monitor reports **Check failed**, preserves earlier scrobble alert history, waits for its normal operational retry interval and alerts only once the failure has lasted five minutes. It does not block for the full long `Retry-After` value. If the response repeats, increase `SCROBBLE_HEALTH_CHECK_INTERVAL` in the configuration and restart or restart with a larger `--scrobble-check-interval` value and keep that option on each run. See Spotify's [quotas and rate limits guide](https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal).
 
 Scrobble health liveness banners say `Scrobble health monitor running for <lastfm_username>. Current result: <result>.` The result describes the current comparison. **Idle** means no completed Spotify plays were returned within the comparison period, even if an earlier check triggered an alert. **Missing scrobbles** means recent plays met the alert threshold. It does not identify the cause or establish a service outage. See [scrobble health settings](configuration.md#lastfm-scrobble-health) for reminder and matching rules.
 
@@ -95,14 +101,17 @@ Every failure is reported in the same three-part shape: what went wrong, a `To f
 | Symptom | Likely cause | Where to look |
 | --- | --- | --- |
 | `sp_dc` cookie rejected or expired | The monitoring account signed out or Spotify rotated the session | [Spotify sp_dc Cookie](configuration.md#spotify-sp_dc-cookie) then rerun `--set-sp-dc` |
-| No friend activity appears | The monitoring account does not follow the target | [Following the Monitored User](configuration.md#following-the-monitored-user) |
+| No friend activity appears | The selected backend omits the target or the target is not sharing activity with the monitoring account | Run `--doctor TARGET` to check [backend selection](configuration.md#friend-activity-backend) and [sharing](configuration.md#following-the-monitored-user) |
 | Scrobble health reports nothing | The Last.fm credentials or the recent-play authorization are missing | [Last.fm Scrobble Health](configuration.md#lastfm-scrobble-health) |
+| `Last.fm requires a Pro subscription on the account that owns the API key` | The Last.fm account that owns `LASTFM_API_KEY` has no Last.fm Pro subscription | Subscribe to [Last.fm Pro](configuration.md#lastfm-api-key) on that account |
+| `Last.fm rejected the configured API key` | The API key is missing, mistyped or suspended | Copy it from the [Last.fm API accounts page](https://www.last.fm/api/accounts), then run `spotify_monitor --set-lastfm-credentials` |
 | The run stops naming a file and a line number | A configuration line is not a plain `SETTING = value` assignment | [Configuration File](configuration.md#configuration-file) |
 | Emails never arrive | Incomplete SMTP settings | [SMTP Settings](configuration.md#smtp-settings) then run `spotify_monitor --send-test-email` |
 | Webhook alerts never arrive | Provider mismatch or a stale destination | [Webhook Settings](configuration.md#webhook-settings) then run `spotify_monitor --send-test-webhook` |
 | `spotify_monitor` is not found after installation | The shell has not picked up the new command | [Installation and Command Problems](#installation-and-command-problems) |
 | Escape sequences such as `[36m` printed as text or no colour at all | The terminal cannot display ANSI colour or colour was switched off | [Terminal Colours Look Wrong](#terminal-colours-look-wrong) |
 | `Spotify did not answer in time`, `Spotify could not be reached` or `Spotify is temporarily unavailable` | A network problem between this machine and Spotify or a Spotify outage | [Connection Problems](#connection-problems) |
+| `Last.fm did not answer in time`, `Last.fm could not be reached` or `Last.fm is temporarily unavailable` | A network problem between this machine and Last.fm or a Last.fm outage during scrobble health checks | [Connection Problems](#connection-problems) |
 | `This process ran out of file descriptors` | The operating system limit on open files was reached | [Too Many Open Files](#too-many-open-files) |
 
 A continuing outage produces a `* Monitoring degraded` reminder once an hour, even when the [liveness reminder](usage.md#liveness-reminder) is switched off. `* Monitoring recovered` marks recovery. Use `--verbose` to see the first failed check.
@@ -113,6 +122,8 @@ A continuing outage produces a `* Monitoring degraded` reminder once an hour, ev
 `Spotify did not answer in time` and `Spotify could not be reached` mean a check got no answer from Spotify. `Spotify is temporarily unavailable` means Spotify answered with a server error. The report names the interval after which the check is retried, so a short outage needs no action. A failure that lasts produces the hourly `Monitoring degraded` reminder and `Monitoring recovered` when it clears.
 
 If the failure continues, check the internet connection, DNS and any firewall or proxy between this machine and Spotify. `A secure connection to Spotify could not be established` is a TLS problem, see [TLS Verification](configuration.md#tls-verification). A server error that lasts is a Spotify outage, so wait for it to end.
+
+Scrobble health checks Spotify and Last.fm in turn. A failure on the Last.fm side names Last.fm in the same messages, for example `Last.fm could not be reached`.
 
 To confirm that Spotify is reachable from this machine, run:
 
