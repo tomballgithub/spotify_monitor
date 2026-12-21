@@ -149,6 +149,7 @@ VERSION = "3.6.4"
 # 2026/12/15: PLAYLIST_NAME_OVERRIDES config setting: {playlist ID: name} replaces a playlist's name, e.g. for the AI DJ (via Claude)
 # 2026/12/15: Email sends retry once after 5s on a dropped connection, timeout or 4xx reply; the log now records the SMTP error itself (via Claude)
 # 2026/12/21: Merged upstream 3.6.4; --list shows Context (Album) per JMK_MODE; compact one-liners for activity outages are off only in JMK_MODE; find_song_in_playlists returns None, not False; webhook/test fixes (via Claude)
+# 2026/12/21: A monitored playlist (e.g. Discovery Zone) is never shown as "(by Spotify)", even when Spotify reports a Spotify-owned context for the song (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -5459,6 +5460,17 @@ def is_playlist_already_monitored_by_name(reported_playlist_name, monitored_play
     )
 
 
+def spotify_suffix_for_playlist(owner, playlist_name):
+    """SPOTIFY_SUFFIX (" (by Spotify)") for a Spotify-owned playlist - never for a monitored one.
+
+    A monitored playlist is the user's own (e.g. Discovery Zone), so it must not be labelled as Spotify's,
+    whoever Spotify reports as owning the context it was playing from.
+    """
+    if owner != "Spotify" or is_playlist_already_monitored_by_name(playlist_name, monitored_playlists_data):
+        return ""
+    return SPOTIFY_SUFFIX
+
+
 def is_song_in_any_monitored_playlist(song_name):
     """True if "Artist - Track" appears in any monitored playlist's own track list.
 
@@ -10266,7 +10278,7 @@ def spotify_list_friends(friend_activity, access_token):
         sp_playlist_owner = ""
         if 'spotify:playlist:' in sp_playlist_uri:
             sp_playlist_owner = spotify_get_playlist_owner(access_token, sp_playlist_uri)
-        playlist_suffix = SPOTIFY_SUFFIX if sp_playlist_owner == "Spotify" else ""
+        playlist_suffix = spotify_suffix_for_playlist(sp_playlist_owner, sp_playlist)
 
         print("─" * HORIZONTAL_LINE)
         print(f"Username:\t\t\t{sp_username}")
@@ -14698,6 +14710,14 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
         nonlocal icon_add, playlist_suffix
         return playlist_suffix + (ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
 
+    def drop_spotify_suffix():
+        # The playlist tracker has put a monitored playlist's name on the song. The suffix was worked out from
+        # the playlist Spotify reported (e.g. a Spotify-owned mix), so it must not follow the swapped-in name
+        nonlocal playlist_suffix, sp_playlist_owner
+        sp_playlist_owner = ""
+        if SPOTIFY_SUFFIX:
+            playlist_suffix = playlist_suffix.replace(SPOTIFY_SUFFIX, "", 1)
+
     def songstring():
         if sp_playlist and is_playlist:
             return f"{sp_track.strip()} - {sp_artist.strip()} ({sp_album.strip()}) [{sp_playlist.strip()}]{iconstring()}"
@@ -14847,7 +14867,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                 is_playlist = 'spotify:playlist:' in sp_playlist_uri
                 if is_playlist:
                     sp_playlist_owner, sp_playlist_image_url = spotify_get_playlist_owner_and_image(sp_accessToken, sp_playlist_uri)
-                    playlist_suffix = SPOTIFY_SUFFIX if sp_playlist_owner == "Spotify" else ""
+                    playlist_suffix = spotify_suffix_for_playlist(sp_playlist_owner, sp_data["sp_playlist"])
                     playlist_suffix += (ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
             except Exception as e:
                 print_recovery_error(e, "metadata", retry_note=f"retrying in {display_time(activity_error_interval())}", tracker=recovery_hint_tracker)
@@ -14953,6 +14973,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                 is_playlist = True
                 assert tracker.current is not None
                 sp_playlist = tracker.current['name']
+                drop_spotify_suffix()
                 sp_playlist_url = tracker.current.get('url', '')
                 sp_track = sp_track + tracker.current.get('icon', '')
                 playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
@@ -14961,6 +14982,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                 is_playlist = True
                 assert tracker.current is not None
                 sp_playlist = tracker.current['name']
+                drop_spotify_suffix()
                 sp_playlist_url = tracker.current.get('url', '')
                 playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
                 playlist_m_body_html = f"<br>Playlist: <a href=\"{escape_html_attr(sp_playlist_url)}\">{escape(sp_playlist)}</a>"
@@ -15395,7 +15417,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         is_playlist = 'spotify:playlist:' in sp_playlist_uri
                         if is_playlist:
                             sp_playlist_owner, sp_playlist_image_url = spotify_get_playlist_owner_and_image(sp_accessToken, sp_playlist_uri)
-                            playlist_suffix = SPOTIFY_SUFFIX if sp_playlist_owner == "Spotify" else ""
+                            playlist_suffix = spotify_suffix_for_playlist(sp_playlist_owner, sp_data["sp_playlist"])
                             playlist_suffix += (ICON_SONG_MISSING_FROM_PLAYLIST if icon_add else "")
                         else:
                             sp_playlist_image_url = ""
@@ -15553,6 +15575,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         is_playlist = True
                         assert tracker.current is not None
                         sp_playlist = tracker.current['name']
+                        drop_spotify_suffix()
                         sp_playlist_url = tracker.current.get('url', '')
                         sp_track = sp_track + tracker.current.get('icon', '')
                         playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
@@ -15584,6 +15607,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         is_playlist = True
                         assert tracker.current is not None
                         sp_playlist = tracker.current['name']
+                        drop_spotify_suffix()
                         sp_playlist_url = tracker.current.get('url', '')
                         playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
                         playlist_m_body_html = f"<br>Playlist: <a href=\"{escape_html_attr(sp_playlist_url)}\">{escape(sp_playlist)}</a>"
@@ -15812,6 +15836,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                 is_playlist = True
                                 assert tracker.current is not None
                                 sp_playlist = tracker.current['name']
+                                drop_spotify_suffix()
                                 sp_playlist_url = tracker.current.get('url', '')
                                 playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
                                 playlist_m_body_html = f"<br>Playlist: <a href=\"{escape_html_attr(sp_playlist_url)}\">{escape(sp_playlist)}</a>"
@@ -16043,7 +16068,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         # "[Discovery Zone]*" on its own line but "[Discovery Zone]" in the END ntfy, as compact view had already
                         # cleared icon_add). iconstring() adds the "*", so the suffix itself leaves it out, as the song line's does
                         if is_playlist:
-                            playlist_suffix = SPOTIFY_SUFFIX if sp_playlist_owner == "Spotify" else ""
+                            playlist_suffix = spotify_suffix_for_playlist(sp_playlist_owner, sp_playlist)
                         icon_add = last_song_icon_add
 
                         if JMK_MODE:

@@ -289,6 +289,44 @@ def test_compact_view_puts_the_spotify_suffix_after_the_playlist_brackets(loop_e
     assert song_line.endswith("[Playlist Name] (by Spotify)"), song_line
 
 
+# A monitored playlist is the user's own (e.g. Discovery Zone), so it is never labelled "(by Spotify)"
+@pytest.mark.parametrize("owner,name,monitored,expected", [
+    ("Spotify", "Daily Mix 1", [], " (by Spotify)"),
+    ("Spotify", "Discovery Zone", ["Discovery Zone"], ""),
+    ("Spotify", "Discovery zone", ["Discovery Zone"], ""),
+    ("jeoff", "Daily Mix 1", [], ""),
+    ("", "Daily Mix 1", [], ""),
+])
+def test_the_spotify_suffix_is_never_put_on_a_monitored_playlist(monkeypatch, owner, name, monitored, expected):
+    monkeypatch.setattr(monitor, "SPOTIFY_SUFFIX", " (by Spotify)")
+    monkeypatch.setattr(monitor, "monitored_playlists_data", {entry: {"name": entry} for entry in monitored})
+
+    assert monitor.spotify_suffix_for_playlist(owner, name) == expected
+
+
+def test_compact_view_leaves_the_spotify_suffix_off_a_monitored_playlist(loop_environment, monkeypatch, capsys):
+    monkeypatch.setattr(monitor, "COMPACT_VIEW", True)
+    monkeypatch.setattr(monitor, "SPOTIFY_SUFFIX", " (by Spotify)")
+    monkeypatch.setattr(monitor, "monitored_playlists_data", {"Playlist Name": {
+        "name": "Playlist Name", "qty_start": 3, "qty_end": 2, "count_start": 0, "count_played": 0, "count_end": 0,
+        "count_shuffle": 0, "icon": "", "url": "", "notify": False, "override": False, "refresh": 0, "filename": "",
+        "tracks_set": set()}})
+    monkeypatch.setattr(monitor, "TOKEN_SOURCE", "cookie")
+    monkeypatch.setattr(monitor, "spotify_get_access_token_from_sp_dc", lambda cookie: "live-token")
+    started_at = int(time.time())
+    payloads = [buddy_list(timestamp_ms=started_at * 1000), buddy_list(timestamp_ms=(started_at + 120) * 1000)]
+    monkeypatch.setattr(monitor, "spotify_get_friends_json", Mock(side_effect=payloads + [Exception("no more polls")]))
+    monkeypatch.setattr(monitor, "spotify_get_track_info", lambda *arguments, **keywords: track_metadata())
+    monkeypatch.setattr(monitor, "spotify_get_playlist_owner_and_image", lambda *arguments, **keywords: ("Spotify", ""))
+    loop_environment.stop_after = 2
+
+    run_one_iteration(loop_environment)
+
+    output = capsys.readouterr().out
+    song_line = next(line for line in output.splitlines() if "] Track Name - Artist Name" in line)
+    assert "(by Spotify)" not in song_line, song_line
+
+
 # With the legacy backend a friend first seen offline opens a compact view session with the first new track
 def test_compact_view_opens_a_session_when_a_legacy_friend_returns(loop_environment, monkeypatch, capsys):
     monkeypatch.setattr(monitor, "COMPACT_VIEW", True)
