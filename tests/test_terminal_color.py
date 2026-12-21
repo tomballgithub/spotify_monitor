@@ -840,6 +840,7 @@ def test_compact_view_colors_the_playlist_name_before_a_trailing_spotify_suffix(
     line = _COMPACT_VIEW_PREFIX + "[00] Take 3 - Inner Wave (Apoptosis) [Feel Good Dinner] (by Spotify)"
 
     rendered = monitor.colorize_compact_view_line(line)
+    assert rendered is not None
 
     assert rendered.endswith(f"[{colored['playlist']}Feel Good Dinner{monitor.ANSI_RESET}] (by Spotify)")
     assert monitor.ANSI_ESCAPE_RE.sub("", rendered) == line
@@ -851,6 +852,7 @@ def test_compact_view_colors_a_playlist_without_a_suffix_unchanged(colored):
     line = _COMPACT_VIEW_PREFIX + "[00] Take 3 - Inner Wave (Apoptosis) [Feel Good Dinner]"
 
     rendered = monitor.colorize_compact_view_line(line)
+    assert rendered is not None
 
     assert rendered.endswith(f"[{colored['playlist']}Feel Good Dinner{monitor.ANSI_RESET}]")
     assert monitor.ANSI_ESCAPE_RE.sub("", rendered) == line
@@ -863,6 +865,7 @@ def test_compact_view_colors_a_suffixed_playlist_with_a_shuffle_icon(colored):
     line = _COMPACT_VIEW_PREFIX + "[00] Take 3 - Inner Wave (Apoptosis) [Feel Good Dinner] (by Spotify)*"
 
     rendered = monitor.colorize_compact_view_line(line)
+    assert rendered is not None
 
     assert rendered.endswith(f"] (by Spotify){colored['warning']}*{monitor.ANSI_RESET}")
     assert monitor.ANSI_ESCAPE_RE.sub("", rendered) == line
@@ -875,6 +878,7 @@ def test_compact_view_colors_a_playlist_with_a_truncated_suffix(colored):
     line = _COMPACT_VIEW_PREFIX + "[00] Take 3 - Inner Wave (Apoptosis) [Feel Good Dinner] (by Sp"
 
     rendered = monitor.colorize_compact_view_line(line)
+    assert rendered is not None
 
     assert rendered.endswith(f"[{colored['playlist']}Feel Good Dinner{monitor.ANSI_RESET}] (by Sp")
     assert monitor.ANSI_ESCAPE_RE.sub("", rendered) == line
@@ -886,6 +890,7 @@ def test_compact_view_colors_a_playlist_name_truncated_before_its_closing_bracke
     line = _COMPACT_VIEW_PREFIX + "[00] Take 3 - Inner Wave (Apoptosis) [Feel Good Din"
 
     rendered = monitor.colorize_compact_view_line(line)
+    assert rendered is not None
 
     assert rendered.endswith(f"[{colored['playlist']}Feel Good Din{monitor.ANSI_RESET}")
     assert monitor.ANSI_ESCAPE_RE.sub("", rendered) == line

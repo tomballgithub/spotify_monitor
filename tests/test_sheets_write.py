@@ -15,6 +15,8 @@ rows in both real tabs were separately reversed (oldest-first) and their inflate
 rows trimmed, as a one-time manual migration to match this new append direction - not something
 this test suite covers.
 """
+from typing import Any, cast
+
 import pytest
 
 import sheets_helper
@@ -209,7 +211,7 @@ def test_open_worksheet_single_fetch_makes_exactly_one_metadata_call(monkeypatch
     sh, ws = sheets_helper._open_worksheet_single_fetch(FakeClient(), "sheet-id", "JMK")
 
     assert fetch_calls == ["sheet-id"], "must call fetch_sheet_metadata exactly once, not via open_by_key() + worksheet()"
-    assert ws.properties["title"] == "JMK"
+    assert cast(Any, ws).properties["title"] == "JMK"
     assert sh._properties["id"] == "sheet-id"
     assert sh._properties["title"] == "My Spreadsheet"
 

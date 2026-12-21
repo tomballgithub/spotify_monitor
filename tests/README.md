@@ -44,6 +44,7 @@ same absent-dependency behavior a user would see.
 | `test_recovery_safety.py` | Real dotenv reloads, setup backups, oversized counts and provider-error privacy |
 | `test_secret_policy.py` | Shared credential priority, reload ownership and setup destination conflicts |
 | `test_smtp_error_privacy.py` | Short and escaped passwords in rejected SMTP sign-ins through commands, setup, Doctor and delivery |
+| `test_smtp_retry.py` | One retry of a failed email send, and the SMTP error itself reaching the log |
 | `test_setup_resolution_regressions.py` | Saved dotenv destinations, empty secrets, export precedence and recovery paths |
 | `test_spotipy_request_policy.py` | TLS policy at the Spotipy request boundary for token exchanges and refreshes |
 | `test_dotenv_quoted_keys.py` | Quoted dotenv keys, export prefixes, multiline values and duplicate removal |
@@ -58,6 +59,10 @@ same absent-dependency behavior a user would see.
 | `test_totp_secret_extraction.py` | Secret extraction from bundles and the debug utility's destination and redirect restrictions |
 | `test_monitoring_loop.py` | Friend Activity loop error and auth recovery, retry timing, activity flags and track-change recording |
 | `test_listening_activity.py` | Activity source selection, live feed normalization, metadata enrichment and pause, resume and inactivity behavior |
+| `test_playlist_detection_scenarios.py` | End-to-end monitored-playlist scenarios: which songs show the playlist tag, the smart-shuffle icon and a Detected or Cleared message |
+| `test_playlist_name_overrides.py` | `PLAYLIST_NAME_OVERRIDES` renaming a playlist by ID on screen and in alerts |
+| `test_sheets_reauth_alert.py` | Google Sheets reauth callbacks: the checking, silent and required alerts around interactive consent |
+| `test_sheets_write.py` | The Google Sheets row write appending after the last row instead of inserting at the top |
 | `test_scrobble_health.py` | Spotify to Last.fm authorization, token retries, play matching and missing-scrobble alerts |
 | `test_webhook_notifications.py` | Webhook URL validation, provider detection, ntfy normalization and `SIGHUP` reload |
 | `test_email_html.py` | HTML notification bodies: escaping, the Discord markdown form and the plain-text match |

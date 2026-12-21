@@ -435,6 +435,9 @@ CLASSIFIER_EXEMPTIONS = {
     "consecutive missing plays": "a line of setup guidance describing the shipped default",
     "Monitoring failure changed for": "a one-line note on a classified outage that already had its full report",
     "row queued for retry": "a self-recovering status note; the row is retried automatically and a recovery alert fires once it drains",
+    "Ignoring invalid PLAYLIST_NAME_OVERRIDES entry": "a one-time notice that a malformed override was skipped while the others still apply",
+    "Email send failed (": "the note before the one retry of a send; a failed retry goes through print_recovery_error",
+    "NOT FOUND in playlist": "a monitored-playlist diagnostic about where a song sits, with nothing for the operator to recover from",
 }
 
 # Words that mark a printed line as a report of something going wrong

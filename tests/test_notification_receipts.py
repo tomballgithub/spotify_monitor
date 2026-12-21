@@ -3,6 +3,7 @@
 from email import policy
 from email.message import Message
 from email.parser import Parser
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -47,7 +48,7 @@ def test_smtp_cleanup_preserves_delivery_result(smtp_connection, capsys, failure
 # contributor to a "friend became active" pause of tens of seconds with no visible cause in the log.
 # Passing an already-connected session in must skip opening a second one entirely
 def test_send_email_with_a_shared_connection_does_not_open_a_second_one(monkeypatch, smtp_connection):
-    smtp_ctor = monitor.smtplib.SMTP
+    smtp_ctor: Any = monitor.smtplib.SMTP
     assert monitor.send_email("A complete subject", "A complete body", "", False, smtp_object=smtp_connection) == 0
     smtp_ctor.assert_not_called()
     smtp_connection.sendmail.assert_called_once()
@@ -75,7 +76,7 @@ def test_send_email_with_a_shared_connection_still_reports_a_real_failure(smtp_c
 # connection opened and quit per call
 def test_send_email_without_a_shared_connection_still_opens_and_quits_its_own(smtp_connection):
     assert monitor.send_email("A complete subject", "A complete body", "", False) == 0
-    monitor.smtplib.SMTP.assert_called_once()
+    cast(Any, monitor.smtplib.SMTP).assert_called_once()
     smtp_connection.quit.assert_called_once()
 
 

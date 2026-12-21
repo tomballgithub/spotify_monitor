@@ -561,7 +561,7 @@ def test_invalid_webhook_provider_is_rejected(monkeypatch):
     webhook_post.assert_not_called()
 
 
-# Verifies an aggressive Retry-After value is capped and retried only once
+# Verifies an aggressive Retry-After value is capped and the one retry that follows delivers
 def test_webhook_429_timer_is_capped_and_bounded(monkeypatch):
     configure_webhook(monkeypatch)
     responses = [FakeResponse(429, "slow down", {"Retry-After": "7200"}), FakeResponse(204)]
@@ -569,12 +569,12 @@ def test_webhook_429_timer_is_capped_and_bounded(monkeypatch):
     sleeps = []
     monkeypatch.setattr(monitor.WEBHOOK_SESSION, "post", post)
     assert monitor.send_webhook("Title", "Body", "song", sleeper=sleeps.append) == 0
-    assert post.call_count == monitor.WEBHOOK_MAX_ATTEMPTS == 2
+    assert post.call_count == 2 <= monitor.WEBHOOK_MAX_ATTEMPTS
     assert sleeps == [monitor.WEBHOOK_MAX_RETRY_AFTER_SECONDS]
 
 
-# Verifies client errors fail immediately while server errors receive one short retry
-@pytest.mark.parametrize("statuses,expected_calls,expected_sleeps", [([404], 1, []), ([503, 503], 2, [monitor.WEBHOOK_FALLBACK_RETRY_SECONDS])])
+# Verifies client errors fail immediately while server errors are retried after a short wait, up to the attempt limit
+@pytest.mark.parametrize("statuses,expected_calls,expected_sleeps", [([404], 1, []), ([503] * monitor.WEBHOOK_MAX_ATTEMPTS, monitor.WEBHOOK_MAX_ATTEMPTS, [monitor.WEBHOOK_FALLBACK_RETRY_SECONDS] * (monitor.WEBHOOK_MAX_ATTEMPTS - 1))])
 def test_webhook_http_retry_boundaries(monkeypatch, statuses, expected_calls, expected_sleeps):
     configure_webhook(monkeypatch)
     post = Mock(side_effect=[FakeResponse(status, "failure") for status in statuses])
@@ -973,7 +973,7 @@ def test_doctor_rejects_invalid_webhook_headers(monkeypatch):
 # Verifies Spotify and webhook retry caps remain deliberately separate
 def test_spotify_retry_cap_is_unchanged_and_separate():
     assert monitor.MAX_RETRY_AFTER_SECONDS == 60
-    assert monitor.WEBHOOK_MAX_RETRY_AFTER_SECONDS == 5.0
+    assert monitor.WEBHOOK_MAX_RETRY_AFTER_SECONDS == 10.0
     assert monitor.retry.total == 5
     webhook_adapter = monitor.WEBHOOK_SESSION.adapters["https://"]
     assert isinstance(webhook_adapter, monitor.HTTPAdapter)

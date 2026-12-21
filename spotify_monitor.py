@@ -148,6 +148,7 @@ VERSION = "3.6.4"
 # 2026/12/11: Song and END ntfys show "[Discovery Zone]*" for a song not on the playlist; both dropped the "*" (via Claude)
 # 2026/12/15: PLAYLIST_NAME_OVERRIDES config setting: {playlist ID: name} replaces a playlist's name, e.g. for the AI DJ (via Claude)
 # 2026/12/15: Email sends retry once after 5s on a dropped connection, timeout or 4xx reply; the log now records the SMTP error itself (via Claude)
+# 2026/12/21: Merged upstream 3.6.4; --list shows Context (Album) per JMK_MODE; compact one-liners for activity outages are off only in JMK_MODE; find_song_in_playlists returns None, not False; webhook/test fixes (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -5385,7 +5386,7 @@ def search_playlist(access_token, search_playlist_name, search_playlist_uri, sea
     return found_track
 
 
-def find_song_in_playlists(song_name: str, previous_match, playlist_name):
+def find_song_in_playlists(song_name: str, previous_match: Optional[dict], playlist_name: Optional[str]) -> Optional[dict]:
     """Resolve which monitored playlist (if any) the current song belongs to.
 
     Checked in priority order:
@@ -5400,7 +5401,7 @@ def find_song_in_playlists(song_name: str, previous_match, playlist_name):
       (C) Fall back to scanning every monitored playlist's track list for the song.
 
     Returns the matched playlist's dict (a live reference into monitored_playlists_data, so the
-    caller's mutations persist) or False if the song isn't in any monitored playlist.
+    caller's mutations persist) or None if the song isn't in any monitored playlist.
     """
     global count_overridden
     song_name_upper = song_name.upper() # Convert to uppercase for case-insensitive comparison
@@ -5442,7 +5443,7 @@ def find_song_in_playlists(song_name: str, previous_match, playlist_name):
                 print_debug(f"FOUND SONG IN MONITORED PLAYLIST -> {playlist_name}, {song_name}")
                 return playlist_data
 
-    return False # Song not found in any playlist
+    return None # Song not found in any playlist
 
 
 def is_playlist_already_monitored_by_name(reported_playlist_name, monitored_playlists_data):
@@ -5510,8 +5511,8 @@ class PlaylistTracker:
 
     def __init__(self, on_reset=None):
         """on_reset: called every time reset_counts() runs, e.g. to clear a caller-owned display flag."""
-        self.current = None
-        self.previous = None
+        self.current: Optional[dict] = None
+        self.previous: Optional[dict] = None
         self.message = ""
         self.screen_message = ""
         self.body_text = ""
@@ -10278,8 +10279,8 @@ def spotify_list_friends(friend_activity, access_token):
             print(f"Playlist:\t\t\t{sp_playlist}{playlist_suffix}")
         print(f"Album:\t\t\t\t{sp_album}")
 
-#jmk    if 'spotify:album:' in sp_playlist_uri and sp_playlist != sp_album:
-        if 'spotify:album:' in sp_playlist_uri and sp_playlist == sp_album:
+        # JMK_MODE shows the album context when it is the album itself; otherwise only when it differs, like upstream
+        if 'spotify:album:' in sp_playlist_uri and ((sp_playlist == sp_album) if JMK_MODE else (sp_playlist != sp_album)):
             print(f"\nContext (Album):\t\t{sp_playlist}")
 
         if 'spotify:artist:' in sp_playlist_uri:
@@ -10290,8 +10291,7 @@ def spotify_list_friends(friend_activity, access_token):
             print(f"Playlist URL:\t\t\t{spotify_convert_uri_to_url(sp_playlist_uri)}")
         print(f"Album URL:\t\t\t{spotify_convert_uri_to_url(sp_album_uri)}")
 
-#jmk    if 'spotify:album:' in sp_playlist_uri and sp_playlist != sp_album:
-        if 'spotify:album:' in sp_playlist_uri and sp_playlist == sp_album:
+        if 'spotify:album:' in sp_playlist_uri and ((sp_playlist == sp_album) if JMK_MODE else (sp_playlist != sp_album)):
             print(f"Context (Album) URL:\t\t{spotify_convert_uri_to_url(sp_playlist_uri)}")
 
         if 'spotify:artist:' in sp_playlist_uri:
@@ -14951,6 +14951,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
 
             if outcome == "matched":
                 is_playlist = True
+                assert tracker.current is not None
                 sp_playlist = tracker.current['name']
                 sp_playlist_url = tracker.current.get('url', '')
                 sp_track = sp_track + tracker.current.get('icon', '')
@@ -14958,6 +14959,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                 playlist_m_body_html = f"<br>Playlist: <a href=\"{escape_html_attr(sp_playlist_url)}\">{escape(sp_playlist)}{iconstring()}</a>"
             elif outcome == "shuffle":
                 is_playlist = True
+                assert tracker.current is not None
                 sp_playlist = tracker.current['name']
                 sp_playlist_url = tracker.current.get('url', '')
                 playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
@@ -15200,9 +15202,9 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         sp_found, sp_data = spotify_get_friend_info(sp_friends, user_uri_id)
                         outage_lasted = outage.recovered()
                         if outage_lasted is not None:
-                            if COMPACT_VIEW:
-                                #jmk print_compact_view_recovery(outage_lasted, "Activity checks")
-                                pass #jmk
+                            # JMK_MODE leaves the activity outage to the standard report instead of a compact one-liner
+                            if COMPACT_VIEW and not JMK_MODE:
+                                print_compact_view_recovery(outage_lasted, "Activity checks")
                             print_outage_recovery(AlertTarget(user_uri_id, sp_username), outage_lasted, error_alert)
                         recovery_hint_tracker.reset()
                         email_sent = False
@@ -15228,9 +15230,8 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
 
                         # A failure is reported once, then left to the hourly reminder rather than repeated on every check
                         outage_outcome = outage.failed(advice)
-                        if COMPACT_VIEW and outage_outcome in ("full", "changed"):
-                            #jmk print_compact_view_failure(advice.summary)
-                            pass #jmk
+                        if COMPACT_VIEW and not JMK_MODE and outage_outcome in ("full", "changed"):
+                            print_compact_view_failure(advice.summary)
                         if outage_outcome == "full":
                             print(render_recovery_advice(advice, retry_note=f"retrying in {display_time(retry_seconds)}", with_fix=recovery_hint_tracker.should_render(advice)))
                         elif outage_outcome == "changed":
@@ -15550,6 +15551,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                     def apply_matched_cosmetics():
                         nonlocal is_playlist, sp_playlist, sp_playlist_url, sp_track, playlist_m_body, playlist_m_body_html, matched_cosmetics_applied
                         is_playlist = True
+                        assert tracker.current is not None
                         sp_playlist = tracker.current['name']
                         sp_playlist_url = tracker.current.get('url', '')
                         sp_track = sp_track + tracker.current.get('icon', '')
@@ -15580,6 +15582,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             apply_matched_cosmetics()
                     elif outcome == "shuffle":
                         is_playlist = True
+                        assert tracker.current is not None
                         sp_playlist = tracker.current['name']
                         sp_playlist_url = tracker.current.get('url', '')
                         playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"
@@ -15807,6 +15810,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                             if tracker.current and tracker.current['count_start'] >= tracker.current['qty_start']:
                                 print_debug(f"FOUND PLAYLIST IN MONITORING LIST (3) -> {tracker.current['name']}")
                                 is_playlist = True
+                                assert tracker.current is not None
                                 sp_playlist = tracker.current['name']
                                 sp_playlist_url = tracker.current.get('url', '')
                                 playlist_m_body = f"\nPlaylist: {sp_playlist}{iconstring()}"

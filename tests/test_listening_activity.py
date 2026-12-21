@@ -635,6 +635,20 @@ def test_compact_view_reports_a_failure_and_its_recovery(loop_environment, monke
     assert len(recoveries) == 1, recoveries
 
 
+# JMK_MODE leaves an activity outage to the standard report, so the compact one-liners for it are not printed
+def test_compact_view_leaves_an_activity_outage_to_the_standard_report_in_jmk_mode(loop_environment, monkeypatch, capsys):
+    monkeypatch.setattr(monitor, "COMPACT_VIEW", True)
+    monkeypatch.setattr(monitor, "JMK_MODE", True)
+    now = loop_environment.now
+    rejected = Exception("401 Unauthorized for url: https://spclient.wg.spotify.com/listening-activity/v1/feed")
+    run_live_snapshots(monkeypatch, loop_environment, [feed_entity(now), feed_entity(now), rejected, feed_entity(now)])
+    output = capsys.readouterr().out
+
+    assert not re.search(COMPACT_STAMP + r": \*\*\* (Error: |Activity checks recovered after )", output)
+    assert "* Error: Spotify rejected the sp_dc cookie (retrying in" in output
+    assert "* Monitoring recovered for Friend" in output
+
+
 # After the initial report the screen shows only compact view lines, while the log, when enabled, keeps the full output
 @pytest.mark.parametrize("logging_enabled", [True, False])
 def test_compact_view_keeps_the_full_output_off_the_screen(loop_environment, monkeypatch, tmp_path, logging_enabled):
