@@ -644,3 +644,21 @@ def test_a_song_marked_with_the_shuffle_icon_is_never_labelled_by_spotify(monkey
     monkeypatch.setattr(monitor, "ERR_CODE", "KEL")
     monitor.deliver_jmk_ntfy(*ends[0][0])
     assert webhooks[0]["description"].splitlines()[-1] == "[Test Playlist]*", webhooks
+
+
+# The "NOT FOUND in playlist" errors are for the log only - a Spotify-owned playlist like the AI DJ, whose owner
+# comes back empty, raised them on every song, which cluttered the screen
+def test_not_found_in_playlist_errors_go_to_the_log_not_the_screen(monkeypatch, capsys):
+    logged = []
+
+    class LogSpy(monitor.Logger):
+        def __init__(self):
+            pass
+
+        def log_only(self, message):
+            logged.append(message)
+
+    monkeypatch.setattr(monitor.sys, "stdout", LogSpy())
+    monitor.print_to_log("*** ERROR: track [X] NOT FOUND in playlist [Y]")
+    assert logged == ["*** ERROR: track [X] NOT FOUND in playlist [Y]\n"]
+    assert capsys.readouterr().out == ""

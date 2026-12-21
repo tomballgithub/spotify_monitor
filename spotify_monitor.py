@@ -150,6 +150,7 @@ VERSION = "3.6.4"
 # 2026/12/15: Email sends retry once after 5s on a dropped connection, timeout or 4xx reply; the log now records the SMTP error itself (via Claude)
 # 2026/12/21: Merged upstream 3.6.4; --list shows Context (Album) per JMK_MODE; compact one-liners for activity outages are off only in JMK_MODE; find_song_in_playlists returns None, not False; webhook/test fixes (via Claude)
 # 2026/12/21: A monitored playlist (e.g. Discovery Zone), including one shown with a "*", is never shown as "(by Spotify)" even when Spotify reports a Spotify-owned context (via Claude)
+# 2026/12/21: The two "NOT FOUND in playlist" errors go to the log only again, not the screen (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -5133,6 +5134,12 @@ class Logger(object):
             column += width
         self._terminal_column, self._terminal_clipped = column, clipped
         return "".join(output)
+
+
+# Writes one line to the log file only, never the screen (a no-op while file logging is off)
+def print_to_log(message):
+    if isinstance(sys.stdout, (Logger, TerminalStream)):
+        sys.stdout.log_only(f"{message}\n")
 
 
 # DEBUG_JMK: 0 = disabled, 1 = log only, 2 = screen & log, 3 = screen only
@@ -14925,7 +14932,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         # right now. Treating that as an error (log line or icon) is misleading.
                         if (sp_playlist_owner != "Spotify") and not is_song_in_any_monitored_playlist(f"{sp_artist} - {sp_track}"):
                             print_debug(f"SONG NOT IN REPORTED PLAYLIST (1)")
-                            print(f"*** ERROR: track [{sp_track}] NOT FOUND in playlist [{sp_playlist}] with owner [{sp_playlist_owner}] and uri [{sp_playlist_uri}]")
+                            print_to_log(f"*** ERROR: track [{sp_track}] NOT FOUND in playlist [{sp_playlist}] with owner [{sp_playlist_owner}] and uri [{sp_playlist_uri}]")
                             # Only a playlist that's already been Detected (crossed qty_start) gets
                             # the "*" shuffle-tolerance icon here - a song that isn't confirmed in
                             # whatever Spotify reports as context is not, by itself, evidence that a
@@ -15480,7 +15487,7 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                                 # context.
                                 if (sp_playlist_owner != "Spotify") and not is_song_in_any_monitored_playlist(f"{sp_artist} - {sp_track}"):
                                     print_debug(f"SONG NOT IN REPORTED PLAYLIST (2)")
-                                    print(f"ERROR: track: {sp_track}, NOT FOUND in playlist: {sp_playlist} ({sp_track})")
+                                    print_to_log(f"ERROR: track: {sp_track}, NOT FOUND in playlist: {sp_playlist} ({sp_track})")
                                     # "*" only belongs on a playlist that's already Detected, not on
                                     # a song that merely isn't confirmed in whatever Spotify reports
                                     # as context while a monitored playlist is still counting up
