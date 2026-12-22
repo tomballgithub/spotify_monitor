@@ -60,6 +60,7 @@ same absent-dependency behavior a user would see.
 | `test_monitoring_loop.py` | Friend Activity loop error and auth recovery, retry timing, activity flags and track-change recording |
 | `test_listening_activity.py` | Activity source selection, live feed normalization, metadata enrichment and pause, resume and inactivity behavior |
 | `test_playlist_detection_scenarios.py` | End-to-end monitored-playlist scenarios: which songs show the playlist tag, the smart-shuffle icon and a Detected or Cleared message |
+| `test_playlist_detection_exclude.py` | `PLAYLIST_DETECTION_EXCLUDE` stopping monitored-playlist counting while a listed playlist, such as the AI DJ, is playing |
 | `test_playlist_name_overrides.py` | `PLAYLIST_NAME_OVERRIDES` renaming a playlist by ID on screen and in alerts |
 | `test_sheets_reauth_alert.py` | Google Sheets reauth callbacks: the checking, silent and required alerts around interactive consent |
 | `test_sheets_write.py` | The Google Sheets row write appending after the last row instead of inserting at the top |

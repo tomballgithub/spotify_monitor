@@ -151,6 +151,7 @@ VERSION = "3.6.4"
 # 2026/12/21: Merged upstream 3.6.4; --list shows Context (Album) per JMK_MODE; compact one-liners for activity outages are off only in JMK_MODE; find_song_in_playlists returns None, not False; webhook/test fixes (via Claude)
 # 2026/12/21: A monitored playlist (e.g. Discovery Zone), including one shown with a "*", is never shown as "(by Spotify)" even when Spotify reports a Spotify-owned context (via Claude)
 # 2026/12/21: The two "NOT FOUND in playlist" errors go to the log only again, not the screen (via Claude)
+# 2026/12/22: PLAYLIST_DETECTION_EXCLUDE config setting: no monitored playlist is counted or detected while a listed playlist (e.g. the AI DJ) is playing (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -921,6 +922,22 @@ PLAYLIST_NAME_OVERRIDES = {}
 
 ADD_PLAYLISTS_TO_MONITOR = []
 
+# Playlists that turn off the detection above while a friend is playing from them. Useful for ones that
+# play songs from anywhere, such as the AI DJ: its picks are often on your monitored playlists too, so a
+# few of them in a row would falsely show one of those as detected
+#
+# While one of these is playing, nothing is counted: every count is reset on each song, and a monitored
+# playlist that was already detected is cleared at once, without using up its 'qty_end'. Counting starts
+# again from zero with the first song played from anywhere else
+#
+# Provide a list of playlist IDs, in the same forms as PLAYLIST_NAME_OVERRIDES (ID, URI or URL). Only the
+# ID matters here, not the name shown, so a playlist can be in either setting or in both
+#
+# Example:
+# PLAYLIST_DETECTION_EXCLUDE = ["37i9dQZF1EYkqdzj48dyYq"]   # AI DJ
+#
+PLAYLIST_DETECTION_EXCLUDE = []
+
 # Configuration Settings
 LOAD_TRACKS_FREQUENCY = 0            # default 'refresh' for a monitored playlist entry that omits it
 OVERRIDE_PLAYLIST_AT_START = False   # default 'override' for a monitored playlist entry that omits it
@@ -1216,6 +1233,7 @@ ENABLE_MUSIXMATCH_URL = False
 ENABLE_LYRICS_COM_URL = False
 SPOTIFY_SUFFIX = ""
 PLAYLIST_NAME_OVERRIDES = {}
+PLAYLIST_DETECTION_EXCLUDE = []
 LOAD_TRACKS_FREQUENCY = 0
 OVERRIDE_PLAYLIST_AT_START = False
 NOTIFY_PLAYLIST_DETECTED = False
@@ -1284,6 +1302,7 @@ DEBUG_JMK = False
 count_overridden = False
 PRIVACY_SUBSTITUTIONS_INVALID_WARNED = False
 PLAYLIST_NAME_OVERRIDES_INVALID_WARNED = False
+PLAYLIST_DETECTION_EXCLUDE_INVALID_WARNED = False
 
 import threading
 
@@ -5595,7 +5614,7 @@ class PlaylistTracker:
 
     def advance(self, song_key, reported_name, has_track, *, notify, active_user_ok, apply_override,
                 compact_view, on_detected, songstr, timediff, sp_track, sp_artist, sp_album,
-                defer_screen_message=False, new_session=False):
+                defer_screen_message=False, new_session=False, detection_excluded=False):
         """Resolve one observed song against monitored playlists and update counts/messages.
 
         This is the whole algorithm: match the song (by Spotify's own reported playlist name, by
@@ -5623,6 +5642,9 @@ class PlaylistTracker:
             playlist still tracked from the previous session survives only if this song is on it -
             otherwise it is cleared right away, rather than spending its miss tolerance on a song
             from a new session, which would carry it (and a re-announced "Detected") into that session.
+        detection_excluded: the friend is playing from a PLAYLIST_DETECTION_EXCLUDE playlist (e.g. the AI DJ),
+            whose songs say nothing about which monitored playlist is on. The song isn't matched at all,
+            every count is reset, and a playlist still detected from before is cleared right away.
         defer_screen_message: instead of printing eagerly (when compact_view is set), stash a "cleared"
             message in self.pending_screen_message for the caller to show itself (has no effect on
             "detected" messages, which are never deferred - see the exception-branch "detected" site
@@ -5645,6 +5667,19 @@ class PlaylistTracker:
         global count_overridden
         self.screen_message = ""
         self.previous = self.current
+
+        if detection_excluded:
+            print_debug(f"PLAYLIST DETECTION EXCLUDED -> {reported_name}")
+            self.current = None
+            if notify and self.previous and self.previous['count_start'] >= self.previous['qty_start']:
+                self.message, self.screen_message, send_alerts = monitored_playlist_cleared(
+                    self.previous, songstr, timediff, sp_track, sp_artist, sp_album)
+                self._send_or_hold_alerts(send_alerts, compact_view, defer_screen_message)
+                # Shown before reset_counts() below clears it (see _emit_screen_message's own docstring)
+                self._emit_screen_message(compact_view, defer_screen_message)
+            self.reset_counts()
+            count_overridden = False
+            return "none"
 
         if has_track:
             # Spotify itself confirmed this song belongs to a genuinely different, non-monitored
@@ -9903,6 +9938,26 @@ def spotify_get_entity_name_spclient(uri, access_token):
     return payload.get("name") if isinstance(payload, dict) else None
 
 
+# The bare playlist ID in a setting's value, which may be that ID, a spotify:playlist: URI or an open.spotify.com URL
+def playlist_id_from_setting(value):
+    return value.strip().split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+
+
+# True while the context URI is a playlist PLAYLIST_DETECTION_EXCLUDE lists, whose songs must not count toward
+# any monitored playlist (see PlaylistTracker.advance's detection_excluded)
+def playlist_detection_excluded(uri):
+    global PLAYLIST_DETECTION_EXCLUDE_INVALID_WARNED
+    excluded = globals().get("PLAYLIST_DETECTION_EXCLUDE")
+    if not excluded or not isinstance(uri, str) or not uri.startswith("spotify:playlist:"):
+        return False
+    valid = isinstance(excluded, (list, tuple, set))
+    entries = [entry for entry in excluded if isinstance(entry, str) and entry.strip()] if valid else []
+    if (not valid or len(entries) != len(excluded)) and not PLAYLIST_DETECTION_EXCLUDE_INVALID_WARNED:
+        print("* Warning: Ignoring invalid PLAYLIST_DETECTION_EXCLUDE value, expected a list of playlist ID strings")
+        PLAYLIST_DETECTION_EXCLUDE_INVALID_WARNED = True
+    return uri.split(":", 2)[2] in {playlist_id_from_setting(entry) for entry in entries}
+
+
 # The name PLAYLIST_NAME_OVERRIDES gives the playlist with this context URI, or None when it names none.
 # Keys may be the bare ID, the spotify:playlist: URI or an open.spotify.com URL
 def playlist_name_override(uri):
@@ -9922,8 +9977,7 @@ def playlist_name_override(uri):
                 print("* Warning: Ignoring invalid PLAYLIST_NAME_OVERRIDES entry, expected a non-empty string ID and name")
                 PLAYLIST_NAME_OVERRIDES_INVALID_WARNED = True
             continue
-        key_id = key.strip().split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-        if key_id == playlist_id:
+        if playlist_id_from_setting(key) == playlist_id:
             return name.strip()
     return None
 
@@ -14921,7 +14975,8 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                 playlist_m_body = f"\nPlaylist: {sp_playlist}{playlist_suffix}"
                 playlist_m_body_html = f"<br>Playlist: <a href=\"{escape_html_attr(sp_playlist_url)}\">{escape(sp_playlist)}{playlist_suffix}</a>"
 
-                if JMK_MODE:
+                # An excluded playlist's songs aren't matched to anything, so there is nothing to look up
+                if JMK_MODE and not playlist_detection_excluded(sp_playlist_uri):
                     hasTrack = compute_has_track(sp_accessToken, sp_playlist, sp_playlist_uri, sp_playlist_owner, sp_track_uri_id, sp_track, sp_artist)
 
                     if not hasTrack:
@@ -14967,7 +15022,8 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                 outcome = tracker.advance(
                     song_lookup_key, sp_playlist if is_playlist else "", hasTrack,
                     notify=False, active_user_ok=True, apply_override=True, compact_view=COMPACT_VIEW,
-                    on_detected=lambda: ("", ""), songstr="", timediff="", sp_track=sp_track, sp_artist=sp_artist, sp_album=sp_album)
+                    on_detected=lambda: ("", ""), songstr="", timediff="", sp_track=sp_track, sp_artist=sp_artist, sp_album=sp_album,
+                    detection_excluded=playlist_detection_excluded(sp_playlist_uri))
             else:
                 # The friend is showing offline/stale right now, so whatever they were last playing
                 # is history, not something currently happening - counting it here would double-count
@@ -15477,7 +15533,8 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         local_playback_paused = False
 
                     if is_playlist:
-                        if JMK_MODE:
+                        # An excluded playlist's songs aren't matched to anything, so there is nothing to look up
+                        if JMK_MODE and not playlist_detection_excluded(sp_playlist_uri):
                             hasTrack = compute_has_track(sp_accessToken, sp_playlist, sp_playlist_uri, sp_playlist_owner, sp_track_uri_id, sp_track, sp_artist)
 
                             if not hasTrack:
@@ -15606,7 +15663,8 @@ def spotify_monitor_friend_uri(user_uri_id, tracks, csv_file_name):
                         song_lookup_key, sp_playlist if is_playlist else "", hasTrack,
                         notify=True, active_user_ok=active_user_ok, apply_override=False, compact_view=COMPACT_VIEW,
                         on_detected=on_detected, songstr=songstring(), timediff="00" if friend_resuming_this_song else time_diff_str(), sp_track=sp_track, sp_artist=sp_artist, sp_album=sp_album,
-                        defer_screen_message=friend_resuming_this_song, new_session=friend_resuming_this_song)
+                        defer_screen_message=friend_resuming_this_song, new_session=friend_resuming_this_song,
+                        detection_excluded=playlist_detection_excluded(sp_playlist_uri))
 
                     if outcome == "matched":
                         if not matched_cosmetics_applied:
