@@ -343,6 +343,19 @@ def test_an_unusable_separator_mode_names_the_accepted_values():
     assert f"Guide: {monitor.TERMINAL_GUIDE_URL}" in result.stdout
 
 
+# 999 follows the terminal's width from the configuration or the command line, any other number stays fixed
+@pytest.mark.parametrize("configured,arguments,expected", [(999, [], True), (80, ["--truncate", "999"], True), (999, ["--truncate", "72"], False), (80, [], False)])
+def test_only_auto_detected_truncation_follows_the_terminal(configured, arguments, expected):
+    with make_temp_directory() as directory_name:
+        log_path = Path(directory_name) / "width"
+        config_path = write_config(directory_name, f"DISABLE_LOGGING = False\nSP_LOGFILE = {str(log_path)!r}\nTRUNCATE_CHARS = {configured}\n")
+        report = "runtime['spotify_monitor_friend_uri'] = lambda *args: print(f'FOLLOWS={runtime[\"TRUNCATE_FOLLOWS_TERMINAL\"]}'); "
+        result = run_cli(["--config-file", str(config_path), *arguments], PROBE_SETUP + report)
+
+    assert f"FOLLOWS={expected}" in result.stdout, result.stdout + result.stderr
+    assert ("chars (auto)" in result.stdout) is expected
+
+
 # Confirms a terminal whose width cannot be detected asks for a fixed width rather than printing the OS error alone
 def test_an_undetectable_terminal_width_asks_for_a_fixed_width():
     with make_temp_directory() as directory_name:

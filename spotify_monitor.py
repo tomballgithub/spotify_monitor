@@ -152,6 +152,7 @@ VERSION = "3.6.4"
 # 2026/12/21: A monitored playlist (e.g. Discovery Zone), including one shown with a "*", is never shown as "(by Spotify)" even when Spotify reports a Spotify-owned context (via Claude)
 # 2026/12/21: The two "NOT FOUND in playlist" errors go to the log only again, not the screen (via Claude)
 # 2026/12/22: PLAYLIST_DETECTION_EXCLUDE config setting: no monitored playlist is counted or detected while a listed playlist (e.g. the AI DJ) is playing (via Claude)
+# 2026/12/22: TRUNCATE_CHARS = 999 follows the terminal's current width, instead of keeping the one measured at startup (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -711,7 +712,7 @@ ASCII_LOG_SEPARATORS = "Auto"
 
 # Max characters per line when printing to screen to avoid line wrapping
 # Does not affect log file output
-# Set to 999 to auto-detect terminal width
+# Set to 999 to auto-detect terminal width, which is followed as the window is resized
 # Applies only when DISABLE_LOGGING is False
 # Can also be set via the --truncate flag
 TRUNCATE_CHARS = 0
@@ -1299,6 +1300,8 @@ ADD_PLAYLISTS_TO_MONITOR2 = []
 
 monitored_playlists_data = {}
 DEBUG_JMK = False
+# True when TRUNCATE_CHARS was set to 999, so lines are cut to the terminal's current width (see terminal_truncate_width)
+TRUNCATE_FOLLOWS_TERMINAL = False
 count_overridden = False
 PRIVACY_SUBSTITUTIONS_INVALID_WARNED = False
 PLAYLIST_NAME_OVERRIDES_INVALID_WARNED = False
@@ -4410,6 +4413,15 @@ def resolve_truncate_chars(cli_value, configured_value, logging_disabled):
     return truncate_chars
 
 
+# The width to cut a screen line to right now. With 999 that is the terminal's current width, not the one measured at
+# startup: Windows Terminal starts a restored pane at a small default size and enlarges it later, which left every
+# line of a run cut to 58 columns in a 138-column pane. The startup width is used if the terminal can't be measured
+def terminal_truncate_width():
+    if not TRUNCATE_FOLLOWS_TERMINAL or not TRUNCATE_CHARS:
+        return TRUNCATE_CHARS
+    return shutil.get_terminal_size(fallback=(TRUNCATE_CHARS, 24)).columns
+
+
 # Reports whether separator-only log lines should use ASCII on this system
 def ascii_log_separators_enabled():
     mode = str(ASCII_LOG_SEPARATORS).strip().lower()
@@ -5120,8 +5132,9 @@ class Logger(object):
 
     # Limits the terminal line across separate writes while leaving the log complete
     def _truncate_terminal(self, message):
-        # The limit is fixed once at startup, so with truncation off there is no column to keep track of
-        if not TRUNCATE_CHARS:
+        # Truncation is turned on or off once at startup, so with it off there is no column to keep track of
+        limit = terminal_truncate_width()
+        if not limit:
             return message
         try:
             from wcwidth import wcwidth
@@ -5144,12 +5157,12 @@ class Logger(object):
                 column, clipped = 0, False
                 continue
             width = 8 - column % 8 if char == "\t" else max(0, wcwidth(char))
-            if char == "\t" and TRUNCATE_CHARS:
-                width = min(width, max(0, TRUNCATE_CHARS - column))
-            if TRUNCATE_CHARS and (clipped or column + width > TRUNCATE_CHARS):
+            if char == "\t":
+                width = min(width, max(0, limit - column))
+            if clipped or column + width > limit:
                 clipped = True
                 continue
-            output.append(" " * width if char == "\t" and TRUNCATE_CHARS else char)
+            output.append(" " * width if char == "\t" else char)
             column += width
         self._terminal_column, self._terminal_clipped = column, clipped
         return "".join(output)
@@ -10589,7 +10602,7 @@ def build_startup_summary(target: str, config_path, env_path, output_path, scrob
             StartupSummaryRow("Dotenv", str(env_path) if env_path else "None", concise=True),
             StartupSummaryRow("State file", SCROBBLE_HEALTH_STATE_FILE, concise=True),
             StartupSummaryRow("Liveness output", display_time(LIVENESS_CHECK_INTERVAL) if LIVENESS_CHECK_INTERVAL else "Disabled", concise=bool(LIVENESS_CHECK_INTERVAL)),
-            StartupSummaryRow("Terminal truncation", f"{TRUNCATE_CHARS} chars" if TRUNCATE_CHARS else "Disabled", concise=bool(TRUNCATE_CHARS)),
+            StartupSummaryRow("Terminal truncation", f"{TRUNCATE_CHARS} chars{' (auto)' if TRUNCATE_FOLLOWS_TERMINAL else ''}" if TRUNCATE_CHARS else "Disabled", concise=bool(TRUNCATE_CHARS)),
             *_startup_environment_rows(env_path),
             StartupSummaryRow("Verbose mode", str(VERBOSE_MODE), concise=bool(VERBOSE_MODE)),
             StartupSummaryRow("Debug mode", str(DEBUG_MODE), concise=bool(DEBUG_MODE)),
@@ -10642,7 +10655,7 @@ def build_startup_summary(target: str, config_path, env_path, output_path, scrob
     ])
     compact_view_state = ("True" if output_path else "True (logging disabled, the full output is not kept)") if COMPACT_VIEW else "False"
     rows.extend([
-        StartupSummaryRow("Terminal truncation", f"{TRUNCATE_CHARS} chars" if TRUNCATE_CHARS else "Disabled", concise=bool(TRUNCATE_CHARS)),
+        StartupSummaryRow("Terminal truncation", f"{TRUNCATE_CHARS} chars{' (auto)' if TRUNCATE_FOLLOWS_TERMINAL else ''}" if TRUNCATE_CHARS else "Disabled", concise=bool(TRUNCATE_CHARS)),
         StartupSummaryRow("Compact view", compact_view_state, concise=COMPACT_VIEW),
         *_startup_environment_rows(env_path),
         StartupSummaryRow("Verbose mode", str(VERBOSE_MODE), concise=bool(VERBOSE_MODE)),
@@ -16334,7 +16347,7 @@ def apply_diagnostic_cli_overrides(args: argparse.Namespace) -> None:
 # Parses command-line options then starts the selected command or monitoring mode
 def main():
     global FRIEND_ACTIVITY_BACKEND
-    global CLI_CONFIG_PATH, DOTENV_FILE, LIVENESS_REMINDER_SECONDS, LOGIN_REQUEST_BODY_FILE, CLIENTTOKEN_REQUEST_BODY_FILE, REFRESH_TOKEN, LOGIN_URL, USER_AGENT, DEVICE_ID, SYSTEM_ID, USER_URI_ID, SP_DC_COOKIE, CSV_FILE, MONITOR_LIST_FILE, FILE_SUFFIX, DISABLE_LOGGING, DEBUG_MODE, VERBOSE_MODE, SP_LOGFILE, ACTIVE_NOTIFICATION, INACTIVE_NOTIFICATION, TRACK_NOTIFICATION, SONG_NOTIFICATION, SONG_ON_LOOP_NOTIFICATION, ERROR_NOTIFICATION, SCROBBLE_HEALTH_NOTIFICATION, WEBHOOK_ENABLED, WEBHOOK_URL, WEBHOOK_ACTIVE_NOTIFICATION, WEBHOOK_INACTIVE_NOTIFICATION, WEBHOOK_TRACK_NOTIFICATION, WEBHOOK_SONG_NOTIFICATION, WEBHOOK_SONG_ON_LOOP_NOTIFICATION, WEBHOOK_ERROR_NOTIFICATION, WEBHOOK_SCROBBLE_HEALTH_NOTIFICATION, SPOTIFY_LIVE_CHECK_INTERVAL, SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL, SPOTIFY_LIVE_ERROR_INTERVAL, SPOTIFY_LIVE_INACTIVITY_CHECK, SPOTIFY_CHECK_INTERVAL, SPOTIFY_INACTIVITY_CHECK, SPOTIFY_ERROR_INTERVAL, SPOTIFY_DISAPPEARED_CHECK_INTERVAL, SPOTIFY_LIVE_DISAPPEARED_CHECK_INTERVAL, MONITOR_MODE, LASTFM_USERNAME, LASTFM_API_KEY, SPOTIFY_SCROBBLE_CLIENT_ID, SPOTIFY_SCROBBLE_REDIRECT_URI, SPOTIFY_SCROBBLE_REFRESH_TOKEN, SCROBBLE_HEALTH_CHECK_INTERVAL, SCROBBLE_HEALTH_DEAD_PERIOD, SCROBBLE_HEALTH_MIN_UNMATCHED, SCROBBLE_HEALTH_MATCH_WINDOW, SCROBBLE_HEALTH_LOOKBACK, SCROBBLE_HEALTH_REPEAT_INTERVAL, SCROBBLE_HEALTH_STATE_FILE, TRACK_SONGS, SMTP_PASSWORD, stdout_bck, APP_VERSION, CPU_ARCH, OS_BUILD, PLATFORM, OS_MAJOR, OS_MINOR, CLIENT_MODEL, TOKEN_SOURCE, pyotp, USER_AGENT, FLAG_FILE, TRUNCATE_CHARS, SP_APP_TOKENS_FILE, SP_APP_CLIENT_ID, SP_APP_CLIENT_SECRET, NTFY_IMAGES, NTFY_SHORT, COLORED_OUTPUT, COMPACT_VIEW, COLOR_THEME, EXPORTED_ENVIRONMENT_KEYS, CONFIG_DISCOVERY_DISABLED
+    global CLI_CONFIG_PATH, DOTENV_FILE, LIVENESS_REMINDER_SECONDS, LOGIN_REQUEST_BODY_FILE, CLIENTTOKEN_REQUEST_BODY_FILE, REFRESH_TOKEN, LOGIN_URL, USER_AGENT, DEVICE_ID, SYSTEM_ID, USER_URI_ID, SP_DC_COOKIE, CSV_FILE, MONITOR_LIST_FILE, FILE_SUFFIX, DISABLE_LOGGING, DEBUG_MODE, VERBOSE_MODE, SP_LOGFILE, ACTIVE_NOTIFICATION, INACTIVE_NOTIFICATION, TRACK_NOTIFICATION, SONG_NOTIFICATION, SONG_ON_LOOP_NOTIFICATION, ERROR_NOTIFICATION, SCROBBLE_HEALTH_NOTIFICATION, WEBHOOK_ENABLED, WEBHOOK_URL, WEBHOOK_ACTIVE_NOTIFICATION, WEBHOOK_INACTIVE_NOTIFICATION, WEBHOOK_TRACK_NOTIFICATION, WEBHOOK_SONG_NOTIFICATION, WEBHOOK_SONG_ON_LOOP_NOTIFICATION, WEBHOOK_ERROR_NOTIFICATION, WEBHOOK_SCROBBLE_HEALTH_NOTIFICATION, SPOTIFY_LIVE_CHECK_INTERVAL, SPOTIFY_LIVE_ACTIVE_CHECK_INTERVAL, SPOTIFY_LIVE_ERROR_INTERVAL, SPOTIFY_LIVE_INACTIVITY_CHECK, SPOTIFY_CHECK_INTERVAL, SPOTIFY_INACTIVITY_CHECK, SPOTIFY_ERROR_INTERVAL, SPOTIFY_DISAPPEARED_CHECK_INTERVAL, SPOTIFY_LIVE_DISAPPEARED_CHECK_INTERVAL, MONITOR_MODE, LASTFM_USERNAME, LASTFM_API_KEY, SPOTIFY_SCROBBLE_CLIENT_ID, SPOTIFY_SCROBBLE_REDIRECT_URI, SPOTIFY_SCROBBLE_REFRESH_TOKEN, SCROBBLE_HEALTH_CHECK_INTERVAL, SCROBBLE_HEALTH_DEAD_PERIOD, SCROBBLE_HEALTH_MIN_UNMATCHED, SCROBBLE_HEALTH_MATCH_WINDOW, SCROBBLE_HEALTH_LOOKBACK, SCROBBLE_HEALTH_REPEAT_INTERVAL, SCROBBLE_HEALTH_STATE_FILE, TRACK_SONGS, SMTP_PASSWORD, stdout_bck, APP_VERSION, CPU_ARCH, OS_BUILD, PLATFORM, OS_MAJOR, OS_MINOR, CLIENT_MODEL, TOKEN_SOURCE, pyotp, USER_AGENT, FLAG_FILE, TRUNCATE_CHARS, TRUNCATE_FOLLOWS_TERMINAL, SP_APP_TOKENS_FILE, SP_APP_CLIENT_ID, SP_APP_CLIENT_SECRET, NTFY_IMAGES, NTFY_SHORT, COLORED_OUTPUT, COMPACT_VIEW, COLOR_THEME, EXPORTED_ENVIRONMENT_KEYS, CONFIG_DISCOVERY_DISABLED
     global JMK_MODE, INITIAL_STARTUP, GMAIL_TAG, ERR_CODE, SEND_NOTIFY, DZ_ALERTS, ORIG_EMAILS, USER_ID, ALT_COOKIE, ADD_PLAYLISTS_TO_MONITOR, DEBUG_JMK, UPDATE_SPREADSHEET
 
     if "--generate-config" in sys.argv and "--setup" not in sys.argv and "--setup-scrobble-health" not in sys.argv and "--authorize-scrobble-health" not in sys.argv and "--set-sp-dc" not in sys.argv and "--set-lastfm-credentials" not in sys.argv and "--set-smtp-password" not in sys.argv and "--set-webhook-url" not in sys.argv:
@@ -17864,6 +17877,7 @@ def main():
         DISABLE_LOGGING = True
 
     try:
+        TRUNCATE_FOLLOWS_TERMINAL = not DISABLE_LOGGING and (TRUNCATE_CHARS if args.truncate is None else args.truncate) == 999
         TRUNCATE_CHARS = resolve_truncate_chars(args.truncate, TRUNCATE_CHARS, DISABLE_LOGGING)
     except OSError as e:
         print_recovery_error(RecoveryError(make_recovery_advice("config.invalid", f"Cannot determine the terminal screen width: {e}", recovery_fix_with_guide("Set TRUNCATE_CHARS to a fixed width in a configuration file you load or include --truncate <chars> on each run", TERMINAL_GUIDE_URL), False)))
