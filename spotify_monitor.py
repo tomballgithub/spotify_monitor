@@ -153,6 +153,7 @@ VERSION = "3.6.4"
 # 2026/12/21: The two "NOT FOUND in playlist" errors go to the log only again, not the screen (via Claude)
 # 2026/12/22: PLAYLIST_DETECTION_EXCLUDE config setting: no monitored playlist is counted or detected while a listed playlist (e.g. the AI DJ) is playing (via Claude)
 # 2026/12/22: TRUNCATE_CHARS = 999 follows the terminal's current width, instead of keeping the one measured at startup (via Claude)
+# 2026/12/22: TRUNCATE_CHARS = 999 leaves lines whole while the terminal is under 80 columns, so a pane that is enlarged later shows them in full (via Claude)
 
 # Bugs & To-do
 # --------------------------------------
@@ -713,6 +714,7 @@ ASCII_LOG_SEPARATORS = "Auto"
 # Max characters per line when printing to screen to avoid line wrapping
 # Does not affect log file output
 # Set to 999 to auto-detect terminal width, which is followed as the window is resized
+# With 999, lines are left whole (and wrap) while the terminal is narrower than 80 characters
 # Applies only when DISABLE_LOGGING is False
 # Can also be set via the --truncate flag
 TRUNCATE_CHARS = 0
@@ -1302,6 +1304,8 @@ monitored_playlists_data = {}
 DEBUG_JMK = False
 # True when TRUNCATE_CHARS was set to 999, so lines are cut to the terminal's current width (see terminal_truncate_width)
 TRUNCATE_FOLLOWS_TERMINAL = False
+# With TRUNCATE_CHARS = 999, a terminal narrower than this gets whole lines (see terminal_truncate_width)
+TRUNCATE_AUTO_MIN_WIDTH = 80
 count_overridden = False
 PRIVACY_SUBSTITUTIONS_INVALID_WARNED = False
 PLAYLIST_NAME_OVERRIDES_INVALID_WARNED = False
@@ -4413,13 +4417,16 @@ def resolve_truncate_chars(cli_value, configured_value, logging_disabled):
     return truncate_chars
 
 
-# The width to cut a screen line to right now. With 999 that is the terminal's current width, not the one measured at
-# startup: Windows Terminal starts a restored pane at a small default size and enlarges it later, which left every
-# line of a run cut to 58 columns in a 138-column pane. The startup width is used if the terminal can't be measured
+# The width to cut a screen line to right now, or 0 to leave it whole. With 999 that is the terminal's current width, not
+# the one measured at startup: Windows Terminal starts a background tab's panes at a small default size and enlarges them
+# when the tab is shown, which left every line of a run cut to 58 columns in a 138-column pane. The startup width is used
+# if the terminal can't be measured. A very narrow terminal gets whole lines: a cut line stays cut on screen, while the
+# terminal rejoins a wrapped one when the pane grows, however long after startup that is
 def terminal_truncate_width():
     if not TRUNCATE_FOLLOWS_TERMINAL or not TRUNCATE_CHARS:
         return TRUNCATE_CHARS
-    return shutil.get_terminal_size(fallback=(TRUNCATE_CHARS, 24)).columns
+    width = shutil.get_terminal_size(fallback=(TRUNCATE_CHARS, 24)).columns
+    return width if width >= TRUNCATE_AUTO_MIN_WIDTH else 0
 
 
 # Reports whether separator-only log lines should use ASCII on this system
@@ -5132,9 +5139,10 @@ class Logger(object):
 
     # Limits the terminal line across separate writes while leaving the log complete
     def _truncate_terminal(self, message):
-        # Truncation is turned on or off once at startup, so with it off there is no column to keep track of
         limit = terminal_truncate_width()
         if not limit:
+            # Nothing is cut, so a limit that applies later starts with a clean column
+            self._terminal_column, self._terminal_clipped = 0, False
             return message
         try:
             from wcwidth import wcwidth

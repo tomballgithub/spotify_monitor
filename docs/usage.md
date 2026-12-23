@@ -307,7 +307,7 @@ Optional features appear once you switch them on.
 
 Use `--verbose` or `--debug` for the full startup summary, including output paths, notification settings, secret sources and runtime information.
 
-Use `--truncate N` or `TRUNCATE_CHARS` to limit screen line width. Set it to `999` to detect the terminal width automatically and follow it when the window is resized. Truncation does not change log files and is ignored when logging is disabled with `-d`.
+Use `--truncate N` or `TRUNCATE_CHARS` to limit screen line width. Set it to `999` to detect the terminal width automatically and follow it when the window is resized. With `999`, lines are left whole while the terminal is narrower than 80 characters, so they show in full if the window is enlarged later. Truncation does not change log files and is ignored when logging is disabled with `-d`.
 
 The tool clears the terminal when monitoring starts. Set `CLEAR_SCREEN` to `False` to keep whatever is already on the screen.
 

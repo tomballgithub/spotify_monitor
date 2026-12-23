@@ -552,32 +552,33 @@ def test_disabled_logging_skips_truncation_autodetection(monkeypatch, capsys):
 
 # Regression: real case (12/22) - Windows Terminal starts its restored panes at a small default size and enlarges them
 # later, so a width measured only at startup cut every line of the run to 58 columns in a 138-column pane. With 999 each
-# line is cut to the terminal's width at that moment, while a fixed number stays fixed
-@pytest.mark.parametrize("follows,expected", [(True, [58, 138, 90]), (False, [58, 58, 58])])
+# line is cut to the terminal's width at that moment, and left whole under 80 columns so the terminal can rejoin it when
+# the pane grows, while a fixed number stays fixed
+@pytest.mark.parametrize("follows,expected", [(True, [200, 138, 90, 80, 200, 138]), (False, [58] * 6)])
 def test_auto_truncation_follows_a_resized_terminal(monkeypatch, tmp_path, follows, expected):
     terminal = io.StringIO()
     monkeypatch.setattr(monitor.sys, "stdout", terminal)
     monkeypatch.setattr(monitor, "TRUNCATE_CHARS", 58)
     monkeypatch.setattr(monitor, "TRUNCATE_FOLLOWS_TERMINAL", follows)
     logger = monitor.Logger(tmp_path / "resize.log")
-    for columns in (58, 138, 90):
+    for columns in (58, 138, 90, 80, 79, 138):
         # Scoped for the same reason as in the autodetection test above
         with monkeypatch.context() as patch:
             patch.setattr(monitor.shutil, "get_terminal_size", lambda fallback=None, columns=columns: Mock(columns=columns))
             logger.write("x" * 200 + "\n")
     logger.logfile.close()
     assert [len(line) for line in terminal.getvalue().splitlines()] == expected
-    assert [len(line) for line in (tmp_path / "resize.log").read_text(encoding="utf-8").splitlines()] == [200] * 3
+    assert [len(line) for line in (tmp_path / "resize.log").read_text(encoding="utf-8").splitlines()] == [200] * 6
 
 
 # A terminal that can't be measured keeps the startup width, and turned-off truncation measures nothing
 def test_auto_truncation_falls_back_to_the_startup_width(monkeypatch):
     monkeypatch.delenv("COLUMNS", raising=False)
-    monkeypatch.setattr(monitor, "TRUNCATE_CHARS", 72)
+    monkeypatch.setattr(monitor, "TRUNCATE_CHARS", 120)
     monkeypatch.setattr(monitor, "TRUNCATE_FOLLOWS_TERMINAL", True)
     with monkeypatch.context() as patch:
         patch.setattr(monitor.os, "get_terminal_size", Mock(side_effect=OSError("no terminal")))
-        assert monitor.terminal_truncate_width() == 72
+        assert monitor.terminal_truncate_width() == 120
         patch.setattr(monitor, "TRUNCATE_CHARS", 0)
         patch.setattr(monitor.shutil, "get_terminal_size", Mock(side_effect=AssertionError("terminal width should not be detected")))
         assert monitor.terminal_truncate_width() == 0
